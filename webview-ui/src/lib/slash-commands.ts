@@ -46,27 +46,65 @@ export function buildInsertedText(cmd: PiCommand): string {
 }
 
 /**
- * Returns true when the given prompt text is a slash command invocation
- * whose first token matches a known non-builtIn command from the provided
- * list. Falls back to the heuristic `/^\/#\S/` when no command list is
- * available (e.g. before get_commands completes).
+ * Find the command a prompt text invokes, if any.
  *
- * Passing the known commands list avoids false positives on absolute paths
- * like '/usr/local/bin' or any other slash-prefixed text that happens not to
- * be a registered command.
+ * Returns the matching entry from the known command list, or `undefined`
+ * when the text is not a command invocation. Passing the list avoids false
+ * positives on absolute paths like '/usr/local/bin' — pi sends such a prompt
+ * to the model as ordinary text.
  */
-export function isSlashCommand(text: string, commands?: PiCommand[]): boolean {
-  if (!text.startsWith('/')) return false;
+export function commandForText(text: string, commands?: PiCommand[]): PiCommand | undefined {
+  if (!text.startsWith('/')) return undefined;
   const token = text.split(/\s/)[0];
-  if (!token || token.length < 2) return false;
-  if (commands !== undefined) {
-    // Command-aware: only match known non-builtIn commands.
-    // An empty list means no commands are loaded yet — return false rather
-    // than falling back to the heuristic, to avoid false positives on paths.
-    const lower = token.toLowerCase();
-    return commands.some((c) => !c.builtIn && c.name.toLowerCase() === lower);
+  if (!token || token.length < 2) return undefined;
+  if (commands === undefined) return undefined;
+  const lower = token.toLowerCase();
+  return commands.find((c) => !c.builtIn && c.name.toLowerCase() === lower);
+}
+
+/**
+ * What happens to an attached image when the prompt invokes a command.
+ *
+ * - `carries`  — the prompt reaches the model and keeps its images: an
+ *                ordinary prompt, a prompt template or a skill.
+ * - `swallows` — pi eats the prompt (an extension command): the model is
+ *                never called, so the image has nowhere to go.
+ * - `unknown`  — pi's metadata does not say what the command does: an older
+ *                pi that reports no `source`, or a command list that has not
+ *                arrived yet. Handled conservatively — the images are
+ *                withheld and the attachment is kept, so nothing is lost
+ *                even when the guess is wrong.
+ */
+export type CommandImageBehaviour = 'carries' | 'swallows' | 'unknown';
+
+/**
+ * Classify what a prompt does to its attached images.
+ *
+ * @param commands      the known command list (undefined = none available)
+ * @param commandsLoaded whether the list has actually arrived from pi. An
+ *        empty list that has not arrived yet is not the same as a workspace
+ *        without commands: in the first case pi may know a command that would
+ *        swallow the prompt, in the second it does not.
+ */
+export function commandImageBehaviour(
+  text: string,
+  commands?: PiCommand[],
+  commandsLoaded = true,
+): CommandImageBehaviour {
+  // Not a command at all — an ordinary prompt. The images travel with it.
+  if (!text.startsWith('/')) return 'carries';
+  // No command metadata whatsoever.
+  if (commands === undefined) return 'unknown';
+  const cmd = commandForText(text, commands);
+  if (!cmd) {
+    // The token matches no known command. pi sends such a prompt to the
+    // model as ordinary text — unless the list has not arrived yet, in which
+    // case pi may well know the command and we cannot tell what it does.
+    return commandsLoaded ? 'carries' : 'unknown';
   }
-  // Heuristic fallback when no list is available at all (commands === undefined).
-  return /^\/\S/.test(text);
+  if (cmd.source === 'extension') return 'swallows';
+  if (cmd.source === 'prompt' || cmd.source === 'skill') return 'carries';
+  // A known command whose kind pi did not report (an older pi).
+  return 'unknown';
 }
 

@@ -13,6 +13,7 @@ import { isAllowedExtraEnvKey, RpcTransport } from './rpc-transport';
 import type { AgentTransport, RpcEvent } from './transport';
 import type { WingmanViewProvider } from '../webview/provider';
 import type { PiStatus, PiCommand, SessionStats, ModelState, AttachedImage, InstructionFilesInfo, AgentMemoryInfo } from '../shared/messages';
+import { isPiCommandSource } from '../shared/messages';
 import { UiProtocolBridge } from '../ui-protocol/bridge';
 import type { DialogStyle } from '../ui-protocol/bridge';
 import { normalizeBundledExtensionPaths, buildExtraArgs } from './spawn-args';
@@ -975,7 +976,7 @@ export class AgentController implements vscode.Disposable {
       const raw = Array.isArray(data?.commands) ? data!.commands : [];
       // Validate each entry — skip malformed ones defensively.
       const valid = raw.filter(
-        (c): c is { name: string; description?: unknown; 'argument-hint'?: unknown } =>
+        (c): c is { name: string; description?: unknown; 'argument-hint'?: unknown; source?: unknown } =>
           !!c && typeof c === 'object' && typeof (c as Record<string, unknown>)['name'] === 'string',
       );
       // Cache raw (unfiltered) normalized names so _reportInstructionFiles() can
@@ -1011,6 +1012,12 @@ export class AgentController implements vscode.Disposable {
           ...(typeof c['argument-hint'] === 'string' && c['argument-hint'].length > 0
             ? { argumentHint: c['argument-hint'] }
             : {}),
+          // Which kind of command this is. The webview needs it to decide
+          // whether an attached image can travel with the prompt: only an
+          // `extension` command swallows the prompt entirely, while a prompt
+          // template (`/footprint`) or a skill (`/skill:…`) is expanded into
+          // an ordinary prompt that still carries its images.
+          ...(isPiCommandSource(c.source) ? { source: c.source } : {}),
         }));
       if (filtered.length > 0) {
         this._outputChannel.appendLine(

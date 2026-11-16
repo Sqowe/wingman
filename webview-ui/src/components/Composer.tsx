@@ -19,7 +19,7 @@ import React, { useRef, useState, useCallback, useEffect } from 'react';
 import type { PiStatus, PiCommand, AttachedImage } from '@shared/messages';
 import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_PROMPT, MAX_TOTAL_IMAGE_BYTES, ALLOWED_IMAGE_MIME_TYPES } from '@shared/limits';
 import { vscode } from '../vscodeApi';
-import { slashFilterFromValue, filterCommands, buildInsertedText, isSlashCommand } from '../lib/slash-commands';
+import { slashFilterFromValue, filterCommands, buildInsertedText, commandForText, commandImageBehaviour } from '../lib/slash-commands';
 
 /**
  * How long a pending image read may block the prompt. A read that never
@@ -46,6 +46,12 @@ interface Props {
   supportsImages: boolean;
   /** Human-readable name of the active model (shown in the no-images note). */
   modelName: string | null;
+  /**
+   * Whether the command list from pi has arrived. While it has not, a prompt
+   * that starts with a slash cannot be classified — the composer then keeps
+   * the attachment instead of risking an image that pi may swallow.
+   */
+  commandsLoaded?: boolean;
   onSend: (text: string, images?: AttachedImage[]) => void;
 }
 
@@ -58,6 +64,7 @@ export function Composer({
   onPrefillConsumed,
   supportsImages,
   modelName,
+  commandsLoaded = true,
   onSend,
 }: Props) {
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -81,9 +88,34 @@ export function Composer({
   //
   // Declared before the attachment machinery, which reports into both.
 
-  /** A brief inline note shown above the composer (auto-clears after 5 s). */
+  /**
+   * A brief inline note shown above the composer.
+   *
+   * `sticky` notes report a *loss* — a file that was rejected, an image that
+   * could not be sent. They stay until the next attachment change, because
+   * the user has to act on them and a five-second flash is easy to miss
+   * (and a missed note is indistinguishable from a silent drop).
+   * Informational notes (e.g. "this model takes no images") expire on their own.
+   */
   const [imageNote, setImageNote] = useState<string | null>(null);
+  const [imageNoteSticky, setImageNoteSticky] = useState(false);
+  /** Mirrors `imageNoteSticky` so the note can be cleared without reading state. */
+  const imageNoteStickyRef = useRef(false);
   const imageNoteTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  /**
+   * The id of the current attachment operation.
+   *
+   * A user action that *adds* files (paste, drop, file picker) starts a new
+   * operation; the commits it causes — a read completing, a send clearing the
+   * list — belong to that operation. A sticky note records the operation that
+   * raised it, so a commit can never erase the warning produced by the very
+   * action the user just took: pasting a valid PNG together with an invalid
+   * TIFF must not lose the TIFF's rejection when the PNG's read completes.
+   */
+  const attachOpRef = useRef(0);
+  /** The operation a sticky note was raised in (-1 = no sticky note). */
+  const noteOpRef = useRef(-1);
 
   useEffect(() => {
     return () => {
@@ -91,13 +123,51 @@ export function Composer({
     };
   }, []);
 
-  const showImageNote = useCallback((msg: string) => {
+  const showImageNote = useCallback((msg: string, sticky = false) => {
     setImageNote(msg);
-    if (imageNoteTimerRef.current !== undefined) clearTimeout(imageNoteTimerRef.current);
+    setImageNoteSticky(sticky);
+    imageNoteStickyRef.current = sticky;
+    if (sticky) noteOpRef.current = attachOpRef.current;
+    if (imageNoteTimerRef.current !== undefined) {
+      clearTimeout(imageNoteTimerRef.current);
+      imageNoteTimerRef.current = undefined;
+    }
+    if (sticky) return; // a loss stays until the next attachment action
     imageNoteTimerRef.current = setTimeout(() => {
       imageNoteTimerRef.current = undefined;
       setImageNote(null);
     }, 5_000);
+  }, []);
+
+  /**
+   * Drop a sticky note that belongs to an *earlier* operation.
+   *
+   * A note raised by the current operation is kept: it explains a loss the
+   * user has just been told about, and the commit that follows the same
+   * action must not swallow it.
+   */
+  const clearStickyNote = useCallback(() => {
+    if (!imageNoteStickyRef.current) return;
+    if (noteOpRef.current === attachOpRef.current) return;
+    imageNoteStickyRef.current = false;
+    noteOpRef.current = -1;
+    setImageNoteSticky(false);
+    setImageNote(null);
+  }, []);
+
+  /**
+   * Start a new attachment operation — the user is adding files again.
+   *
+   * The note of the previous operation is stale and goes away; the notes of
+   * this operation will be raised from here on and stay until the next one.
+   */
+  const beginAttachOperation = useCallback(() => {
+    attachOpRef.current += 1;
+    if (!imageNoteStickyRef.current) return;
+    imageNoteStickyRef.current = false;
+    noteOpRef.current = -1;
+    setImageNoteSticky(false);
+    setImageNote(null);
   }, []);
 
   /**
@@ -169,6 +239,7 @@ export function Composer({
             overCount
               ? `Maximum of ${MAX_IMAGES_PER_PROMPT} images per prompt reached — "${name}" was not attached.`
               : `Total image size limit (${formatMb(MAX_TOTAL_IMAGE_BYTES)}) reached — "${name}" was not attached.`,
+            true,
           );
           return;
         }
@@ -184,11 +255,18 @@ export function Composer({
       case 'clear':
         current.forEach((e) => URL.revokeObjectURL(e.previewUrl));
         next = [];
+        // An explicit reset of the attachment state ends the operation the
+        // current notes belong to: they described a loss that the reset has
+        // now resolved (the model changed, the prompt went out).
+        attachOpRef.current += 1;
         break;
     }
     attachmentsRef.current = next;
     setAttachments(next);
-  }, [diag, showImageNote]);
+    // The attachment list changed — a sticky note about a file that is still
+    // missing from THIS operation stays, one from an earlier operation goes.
+    clearStickyNote();
+  }, [diag, showImageNote, clearStickyNote]);
 
   // Derive plain images array for send path (no preview URLs needed by host).
   const images: AttachedImage[] = attachments.map((e) => e.image);
@@ -290,6 +368,10 @@ export function Composer({
       return;
     }
 
+    // A new set of files is on its way — anything the previous set said is
+    // history now.
+    beginAttachOperation();
+
     const fileArray = Array.from(files);
     diag('composer.addFiles', `received ${fileArray.length} file(s): ${
       fileArray.map((f) => `${f.name} (${f.type || 'no type'}, ${f.size}B)`).join(', ') || 'none'
@@ -303,12 +385,13 @@ export function Composer({
         diag('composer.addFiles', `REJECTED "${file.name}": mime "${file.type || 'unknown'}" not allowed`);
         showImageNote(
           `"${file.name}" is not a supported image type (${ALLOWED_IMAGE_MIME_TYPES.join(', ')}) — not attached.`,
+          true,
         );
         continue;
       }
       if (file.size > MAX_IMAGE_BYTES) {
         diag('composer.addFiles', `REJECTED "${file.name}": ${file.size}B exceeds the per-image cap`);
-        showImageNote(`"${file.name}" exceeds the ${formatMb(MAX_IMAGE_BYTES)} image limit and was not attached.`);
+        showImageNote(`"${file.name}" exceeds the ${formatMb(MAX_IMAGE_BYTES)} image limit and was not attached.`, true);
         continue;
       }
       accepted.push(file);
@@ -385,7 +468,7 @@ export function Composer({
         }
         if (!result) {
           diag('composer.read', `read of "${file.name}" produced no data`);
-          showImageNote(`Could not read "${file.name}" — try the 📎 button or another file.`);
+          showImageNote(`Could not read "${file.name}" — try the 📎 button or another file.`, true);
           cleanup();
           return;
         }
@@ -409,7 +492,7 @@ export function Composer({
         const isCurrent = settleRead();
         diag('composer.read', `read of "${file.name}" FAILED`);
         if (isCurrent) {
-          showImageNote(`Could not read "${file.name}" — try the 📎 button or another file.`);
+          showImageNote(`Could not read "${file.name}" — try the 📎 button or another file.`, true);
         }
         cleanup();
       };
@@ -427,7 +510,7 @@ export function Composer({
 
       reader.readAsDataURL(file);
     }
-  }, [applyAttach, cancelPendingReads, showImageNote, diag]);
+  }, [applyAttach, cancelPendingReads, showImageNote, diag, beginAttachOperation]);
 
   const handleSend = useCallback(() => {
     const text = textRef.current?.value.trim() ?? '';
@@ -473,35 +556,54 @@ export function Composer({
       activeReadersRef.current = [];
     }
 
-    // Known slash commands never carry image attachments — the command text is
-    // expanded by pi before the LLM sees it, and images would be misleading.
-    // isSlashCommand() returns true only for commands present in the known
-    // commands list (non-builtIn); unknown slash tokens and absolute paths
-    // are not treated as commands and images are sent normally with them.
-    // If images are currently attached and a slash command is being sent,
-    // show a brief note but keep the attachments so the user can send them
-    // with their next regular prompt (no silent data loss).
-    const isCmd = isSlashCommand(text, commands);
-    if (isCmd && currentImages.length > 0) {
-      showImageNote('Images are not sent with slash commands — attachments kept for your next prompt.');
-    }
-    const sendImages = isCmd ? undefined : (currentImages.length > 0 ? currentImages : undefined);
-    diag(
-      'composer.send',
-      `sending images=${sendImages?.length ?? 0} textLen=${text.length} isCmd=${isCmd}`,
-    );
-    if (hung.length > 0) {
-      // Say what actually happened: the images that were ready did go out.
+    // Which command does this prompt invoke, and what does it do to an
+    // attached image?
+    //
+    // pi knows three kinds of slash command, and they behave very differently
+    // with respect to an attached image:
+    //
+    //  - an *extension* command (`pi.registerCommand()`, e.g. /usage) makes pi
+    //    swallow the prompt — the model is never called, so an attached image
+    //    has nowhere to go. Drop it, say so, and keep the attachment for the
+    //    next prompt.
+    //  - a *prompt template* (e.g. /footprint) and a *skill* (e.g.
+    //    /skill:firecrawl-search) are expanded by pi into an ordinary prompt
+    //    that still carries its images — send them along.
+    //  - anything we cannot classify (an older pi that reports no `source`,
+    //    or a command list that has not arrived yet) is handled
+    //    conservatively: the image is withheld and the attachment is kept, so
+    //    a wrong guess never costs the user the picture.
+    //
+    // Dropping the images of a prompt template is what made attachments
+    // silently vanish from every /footprint task.
+    const cmd = commandForText(text, commands);
+    const behaviour = commandImageBehaviour(text, commands, commandsLoaded);
+    const isCmd = cmd !== undefined;
+    // 'carries' is the only behaviour that lets the images travel.
+    const withholdImages = behaviour !== 'carries';
+    if (withholdImages && currentImages.length > 0) {
       showImageNote(
-        sendImages && sendImages.length > 0
-          ? 'An attached image did not finish loading — the prompt was sent with the image(s) that were ready.'
-          : 'The attached image did not finish loading — sending the text without it.',
+        behaviour === 'swallows'
+          ? `"${cmd?.name ?? 'This command'}" does not send images — the attachment is kept for your next prompt.`
+          : `Cannot tell whether "${cmd?.name ?? 'this command'}" sends images — the attachment is kept for your next prompt.`,
+        true,
       );
     }
+    const sendImages = withholdImages ? undefined : (currentImages.length > 0 ? currentImages : undefined);
+    diag(
+      'composer.send',
+      `sending images=${sendImages?.length ?? 0} textLen=${text.length} isCmd=${isCmd} ` +
+      `cmdKind=${cmd?.source ?? 'unknown'} behaviour=${behaviour}`,
+    );
     onSend(text, sendImages);
     if (textRef.current) { textRef.current.value = ''; autoResize(); }
-    // Only clear attachments after a regular (non-slash) send.
-    if (!isCmd) {
+    // Only clear attachments when the prompt actually went to the model.
+    // An extension command swallows the prompt, so its attachments stay for
+    // the next prompt; a prompt template or a skill was expanded into a real
+    // prompt, so its attachments are consumed by it (like any regular send).
+    // An unclassifiable command keeps its attachments too — a wrong guess
+    // must not cost the user the picture.
+    if (!withholdImages) {
       // `applyAttach` empties the mirror synchronously, so a second Enter in
       // the same turn cannot resend the same attachments. Zeroing the mirror
       // here as well would hide the list from `applyAttach` — and the preview
@@ -510,8 +612,20 @@ export function Composer({
       cancelPendingReads();
       applyAttach({ type: 'clear' });
     }
+    // The warning about an image that did NOT go out is raised here, after
+    // the cleanup: the cleanup ends the attachment operation, and a warning
+    // raised before it would be wiped by it. It is a loss like any other, so
+    // it stays on screen instead of flashing away after five seconds.
+    if (hung.length > 0) {
+      showImageNote(
+        sendImages && sendImages.length > 0
+          ? 'An attached image did not finish loading — the prompt was sent with the image(s) that were ready.'
+          : 'The attached image did not finish loading — the prompt was sent without it.',
+        true,
+      );
+    }
     setSlashFilter(null);
-  }, [commands, disabled, onSend, showImageNote, diag, applyAttach, cancelPendingReads]);
+  }, [commands, commandsLoaded, disabled, onSend, showImageNote, diag, applyAttach, cancelPendingReads]);
 
   const handleAbort = useCallback(() => {
     vscode.postMessage({ type: 'abortTurn' });
@@ -634,7 +748,7 @@ export function Composer({
       // browser refused to hand it over as a file. Say so — a silent drop
       // here is what makes "the model never saw my image" unexplainable.
       diag('composer.paste', 'image items present, but getAsFile() yielded no file');
-      showImageNote('Could not read the image from the clipboard — attach the file with the 📎 button instead.');
+      showImageNote('Could not read the image from the clipboard — attach the file with the 📎 button instead.', true);
       return;
     }
     diag('composer.paste', `getAsFile() yielded ${files.length} file(s) from ${imageItems.length} image item(s)`);
@@ -707,7 +821,11 @@ export function Composer({
       )}
 
       {imageNote && (
-        <p className="composer__note" role="status" aria-live="polite">
+        <p
+          className={'composer__note' + (imageNoteSticky ? ' composer__note--sticky' : '')}
+          role="status"
+          aria-live="polite"
+        >
           {imageNote}
         </p>
       )}

@@ -24,10 +24,16 @@ export const MAX_PATCH_BYTES = 1_048_576; // 1 MB
 
 /**
  * Maximum decoded byte length for a single image attached to a prompt.
- * Matches MAX_CLIPBOARD_BYTES — consistent with the existing 5 MB cap on
- * other large payloads. Enforced both webview-side and host-side.
+ *
+ * Deliberately generous: pi shrinks every image itself before the model sees
+ * it (`images.autoResize`, on by default — Photon worker, ≤2000×2000 and
+ * ≤4.5 MB, see pi's `dist/utils/image-resize-core.js`). A tighter cap here
+ * only rejects screenshots that pi would have compressed perfectly well, and
+ * the user sees nothing but a note that disappears after a few seconds.
+ *
+ * Enforced both webview-side and host-side.
  */
-export const MAX_IMAGE_BYTES = 5_242_880; // 5 MB
+export const MAX_IMAGE_BYTES = 20_971_520; // 20 MB
 
 /**
  * Maximum number of images that may be attached to one prompt.
@@ -51,7 +57,7 @@ export type AllowedImageMimeType = (typeof ALLOWED_IMAGE_MIME_TYPES)[number];
 
 /**
  * Maximum total decoded byte size across all images in one prompt.
- * 10 images × 5 MB each could be 50 MB; cap the combined payload at 20 MB
+ * 10 images × 20 MB each could be 200 MB; cap the combined payload at 40 MB
  * to protect VS Code's webview message bus and extension-host memory.
  */
-export const MAX_TOTAL_IMAGE_BYTES = 20_971_520; // 20 MB
+export const MAX_TOTAL_IMAGE_BYTES = 41_943_040; // 40 MB

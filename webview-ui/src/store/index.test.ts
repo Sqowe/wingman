@@ -61,6 +61,8 @@ beforeEach(() => {
     uiEditorText: null,
     toolCardExpanded: {},
     pendingDialogAnswers: [],
+    commands: [],
+    commandsLoaded: false,
   });
 });
 
@@ -104,6 +106,18 @@ describe('actions', () => {
     expect(state._currentAssistantId).toBeNull();
     // Commands are project-scoped and managed separately — must survive a reset.
     expect(state.commands).toEqual([{ name: '/foo', description: 'bar' }]);
+    expect(state.commandsLoaded).toBe(true);
+  });
+
+  it('marks the command list as loaded, even when it is empty', () => {
+    // An empty list that has arrived means "this workspace has no commands".
+    // An empty list that has NOT arrived means "pi has not answered yet" —
+    // the composer treats the two differently.
+    expect(useChatStore.getState().commandsLoaded).toBe(false);
+
+    useChatStore.getState().setCommands([]);
+    expect(useChatStore.getState().commandsLoaded).toBe(true);
+    expect(useChatStore.getState().commands).toEqual([]);
   });
 });
 

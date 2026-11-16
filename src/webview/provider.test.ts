@@ -26,6 +26,7 @@ import * as nodePath from 'path';
 import { WingmanViewProvider } from './provider';
 import type { AgentController } from '../agent/controller';
 import type { UiDialogMessage } from '../shared/messages';
+import { MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES } from '../shared/limits';
 
 // ─── Helpers: flush microtask queue ──────────────────────────────────────────
 
@@ -580,7 +581,7 @@ describe('WingmanViewProvider — sendPrompt image validation', () => {
 
   it('drops images whose decoded size exceeds MAX_IMAGE_BYTES', async () => {
     const { controller, sendMessage } = resolveProvider({ imageCapable: true });
-    const oversized = 'A'.repeat(Math.ceil((5_242_880 * 4) / 3) + 100);
+    const oversized = 'A'.repeat(Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 100);
     sendMessage({
       type: 'sendPrompt',
       text: 'hi',
@@ -590,16 +591,42 @@ describe('WingmanViewProvider — sendPrompt image validation', () => {
     expect(controller.sendPrompt).toHaveBeenCalledWith('hi', undefined);
   });
 
+  it('keeps an image that fits under MAX_IMAGE_BYTES (a large screenshot)', async () => {
+    const { controller, sendMessage } = resolveProvider({ imageCapable: true });
+    // Just under the per-image cap — the case that used to be rejected and
+    // left the user with no image at all.
+    const bytes = MAX_IMAGE_BYTES - 1024;
+    const data = 'A'.repeat(Math.ceil((bytes * 4) / 3));
+    sendMessage({
+      type: 'sendPrompt',
+      text: 'look',
+      images: [{ data, mimeType: 'image/png', size: bytes }],
+    });
+    await flushMicrotasks();
+    expect(controller.sendPrompt).toHaveBeenCalledWith(
+      'look',
+      expect.arrayContaining([expect.objectContaining({ mimeType: 'image/png' })]),
+    );
+  });
+
   it('stops accumulating images when total payload exceeds MAX_TOTAL_IMAGE_BYTES', async () => {
     const { controller, sendMessage } = resolveProvider({ imageCapable: true });
-    const fourMbBase64 = 'A'.repeat(Math.ceil((4_194_304 * 4) / 3));
-    const imgs = Array.from({ length: 6 }, () => ({
-      data: fourMbBase64, mimeType: 'image/png', size: 4_194_304,
-    }));
-    sendMessage({ type: 'sendPrompt', text: 'many', images: imgs });
+    // Images that each fit the per-image cap; the last one must be dropped
+    // because the ones before it already exhaust the total cap.
+    const img = {
+      data: 'A'.repeat(Math.ceil((MAX_IMAGE_BYTES * 4) / 3)),
+      mimeType: 'image/png',
+      size: MAX_IMAGE_BYTES,
+    };
+    const count = Math.floor(MAX_TOTAL_IMAGE_BYTES / MAX_IMAGE_BYTES) + 1;
+    sendMessage({
+      type: 'sendPrompt',
+      text: 'many',
+      images: Array.from({ length: count }, () => img),
+    });
     await flushMicrotasks();
     const passedImages = (controller.sendPrompt as ReturnType<typeof vi.fn>).mock.calls[0][1] as unknown[];
-    expect(passedImages.length).toBeLessThanOrEqual(5);
+    expect(passedImages.length).toBe(count - 1);
   });
 
   it('clamps to MAX_IMAGES_PER_PROMPT and passes through the rest', async () => {

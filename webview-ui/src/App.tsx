@@ -40,6 +40,7 @@ export default function App() {
   const transcriptEpoch = useChatStore((s) => s.transcriptEpoch);
   const isStreaming = useChatStore((s) => s.isStreaming);
   const commands = useChatStore((s) => s.commands);
+  const commandsLoaded = useChatStore((s) => s.commandsLoaded);
   const uiStatuses = useChatStore((s) => s.uiStatuses);
   const uiWidgets = useChatStore((s) => s.uiWidgets);
   const uiTitle = useChatStore((s) => s.uiTitle);
@@ -379,6 +380,7 @@ export default function App() {
           piStatus={piStatus}
           promptError={promptError}
           commands={commands}
+          commandsLoaded={commandsLoaded}
           prefillText={uiEditorText}
           onPrefillConsumed={() => setUiEditorText(null)}
           supportsImages={supportsImages}

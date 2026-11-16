@@ -9,7 +9,7 @@
  * No DOM / jsdom needed — all pure functions.
  */
 import { describe, it, expect } from 'vitest';
-import { slashFilterFromValue, filterCommands, buildInsertedText, isSlashCommand } from './slash-commands';
+import { slashFilterFromValue, filterCommands, buildInsertedText, commandForText, commandImageBehaviour } from './slash-commands';
 import type { PiCommand } from '@shared/messages';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
@@ -155,151 +155,71 @@ describe('buildInsertedText', () => {
   });
 });
 
-// ─── isSlashCommand ──────────────────────────────────────────────────────────────
+// ─── commandForText ────────────────────────────────────────────
 
-// Known commands fixture used for command-aware tests.
-const knownCmds: PiCommand[] = [
-  { name: '/fix-issue', description: 'Fix a GitHub issue' },
-  { name: '/skill:review-fix-loop', description: 'Autonomous review loop' },
-  { name: '/compact', description: 'Compact session' },
-  { name: '/settings', description: 'Settings', builtIn: true },
+// Commands as pi reports them: a prompt template, a skill and an extension
+// command — the three kinds that behave differently with an attached image.
+const typedCmds: PiCommand[] = [
+  { name: '/footprint', description: 'Footprint to investigation prompt', source: 'prompt' },
+  { name: '/skill:review-fix-loop', description: 'Review loop', source: 'skill' },
+  { name: '/usage', description: 'Show usage', source: 'extension' },
+  { name: '/mystery', description: 'No source reported' },
 ];
 
-describe('isSlashCommand', () => {
-  describe('command-aware mode (commands list provided)', () => {
-    it('returns true for an exact command name match', () => {
-      expect(isSlashCommand('/fix-issue', knownCmds)).toBe(true);
-    });
-
-    it('returns true for a command name with trailing arguments', () => {
-      expect(isSlashCommand('/fix-issue 123', knownCmds)).toBe(true);
-      expect(isSlashCommand('/skill:review-fix-loop focus on auth', knownCmds)).toBe(true);
-    });
-
-    it('returns true for inserted text with trailing space', () => {
-      // buildInsertedText result before the user types args.
-      expect(isSlashCommand('/fix-issue ', knownCmds)).toBe(true);
-    });
-
-    it('returns false for a bare slash', () => {
-      expect(isSlashCommand('/', knownCmds)).toBe(false);
-    });
-
-    it('returns false for an unknown slash token (avoids false positive on paths)', () => {
-      // This is the key improvement over the heuristic: '/usr/local/bin' is not
-      // in the known commands list, so images are not stripped.
-      expect(isSlashCommand('/usr/local/bin', knownCmds)).toBe(false);
-      expect(isSlashCommand('/unknown-cmd', knownCmds)).toBe(false);
-    });
-
-    it('returns false for builtIn commands (they are inert over RPC)', () => {
-      expect(isSlashCommand('/settings', knownCmds)).toBe(false);
-    });
-
-    it('returns false for plain text', () => {
-      expect(isSlashCommand('hello world', knownCmds)).toBe(false);
-      expect(isSlashCommand('', knownCmds)).toBe(false);
-    });
-
-    it('returns false for a slash not at position 0', () => {
-      expect(isSlashCommand('some /fix-issue', knownCmds)).toBe(false);
-    });
+describe('commandForText', () => {
+  it('finds the command a prompt invokes', () => {
+    expect(commandForText('/footprint some task', typedCmds)?.name).toBe('/footprint');
+    expect(commandForText('/usage ', typedCmds)?.name).toBe('/usage');
   });
 
-  describe('heuristic fallback mode (no commands list)', () => {
-    it('returns true for a slash token with no list', () => {
-      expect(isSlashCommand('/fix-issue')).toBe(true);
-    });
-
-    it('returns false for a bare slash', () => {
-      expect(isSlashCommand('/')).toBe(false);
-    });
-
-    it('returns false for plain text', () => {
-      expect(isSlashCommand('')).toBe(false);
-      expect(isSlashCommand('hello')).toBe(false);
-    });
+  it('returns undefined for ordinary text', () => {
+    expect(commandForText('hello world', typedCmds)).toBeUndefined();
+    expect(commandForText('', typedCmds)).toBeUndefined();
   });
 
-  describe('empty commands list (initialization state)', () => {
-    // During startup, commands=[] before get_commands completes.
-    // An empty list is treated as command-aware (no known commands yet),
-    // NOT as a fallback to heuristic — so no false positives on paths.
-    it('returns false for a slash token when list is empty', () => {
-      expect(isSlashCommand('/fix-issue', [])).toBe(false);
-    });
-
-    it('returns false for an absolute path when list is empty', () => {
-      expect(isSlashCommand('/usr/local/bin', [])).toBe(false);
-    });
-
-    it('returns false for plain text when list is empty', () => {
-      expect(isSlashCommand('hello', [])).toBe(false);
-      expect(isSlashCommand('', [])).toBe(false);
-    });
+  it('returns undefined for a slash token that is not a known command', () => {
+    expect(commandForText('/usr/local/bin', typedCmds)).toBeUndefined();
   });
 
-  // ── Images-invariant round-trip ───────────────────────────────────────────
-  //
-  // Confirms that any text produced by the slash-command selection flow
-  // (buildInsertedText + user-typed args) is always detected as a slash
-  // command when the known commands list is passed.
+  it('returns undefined when no command list is available', () => {
+    expect(commandForText('/footprint task', undefined)).toBeUndefined();
+  });
+});
 
-  it('any buildInsertedText result is detected as a slash command', () => {
-    const flowCmds: PiCommand[] = [
-      { name: '/fix-issue', description: '' },
-      { name: '/skill:review-fix-loop', description: '' },
-      { name: '/compact', description: '' },
-    ];
-    for (const cmd of flowCmds) {
-      const inserted = buildInsertedText(cmd);
-      expect(isSlashCommand(inserted, flowCmds)).toBe(true);
-      expect(isSlashCommand(`${inserted}some user instruction`, flowCmds)).toBe(true);
-    }
+// ─── commandImageBehaviour ──────────────────────────────────────────────────────
+
+describe('commandImageBehaviour', () => {
+  it('is "carries" for an ordinary prompt', () => {
+    expect(commandImageBehaviour('what is this?', typedCmds)).toBe('carries');
+    expect(commandImageBehaviour('', typedCmds)).toBe('carries');
   });
 
-  // ── Selection flow invariant ───────────────────────────────────────────────
-  //
-  // Documents the full round-trip: select → insert → user types args → send.
-
-  it('selection flow: inserted text closes menu and is flagged as slash command', () => {
-    const cmd: PiCommand = { name: '/fix-issue', description: '', argumentHint: '[issue-number]' };
-    const flowCmds = [cmd];
-
-    // 1. User types '/fi' — menu opens.
-    expect(slashFilterFromValue('/fi')).toBe('/fi');
-
-    // 2. User selects the command — buildInsertedText produces '/fix-issue '.
-    const inserted = buildInsertedText(cmd);
-    expect(inserted).toBe('/fix-issue ');
-
-    // 3. Menu must NOT reopen after insertion (trailing space closes it).
-    expect(slashFilterFromValue(inserted)).toBeNull();
-
-    // 4. User types an argument — menu stays closed.
-    expect(slashFilterFromValue('/fix-issue 123')).toBeNull();
-
-    // 5. At send time, images must be suppressed for this text.
-    expect(isSlashCommand('/fix-issue 123', flowCmds)).toBe(true);
-    expect(isSlashCommand(inserted, flowCmds)).toBe(true);
+  it('is "carries" for a prompt template and for a skill', () => {
+    expect(commandImageBehaviour('/footprint some task', typedCmds)).toBe('carries');
+    expect(commandImageBehaviour('/skill:review-fix-loop go', typedCmds)).toBe('carries');
   });
 
-  it('Enter key path: selecting from menu does not send — only inserts', () => {
-    // The Enter key handler in Composer calls selectCommand() and returns
-    // (e.preventDefault() + return, no fall-through to handleSend).
-    // We verify the pure-logic side: after buildInsertedText the menu is closed
-    // (slashFilterFromValue returns null), meaning a subsequent Enter would
-    // go to the normal send path only when the user explicitly presses it.
-    const cmd: PiCommand = { name: '/skill:review-fix-loop', description: '' };
-    const inserted = buildInsertedText(cmd);
+  it('is "swallows" for an extension command', () => {
+    expect(commandImageBehaviour('/usage now', typedCmds)).toBe('swallows');
+  });
 
-    // Inserted text is '/skill:review-fix-loop ' — menu closed, not yet sent.
-    expect(slashFilterFromValue(inserted)).toBeNull();
+  it('is "unknown" for a known command whose kind pi did not report', () => {
+    // An older pi reports the name but no `source`. The composer must not
+    // guess: an image withheld by mistake costs the user the picture.
+    expect(commandImageBehaviour('/mystery go', typedCmds)).toBe('unknown');
+  });
 
-    // Only after the user presses Enter again (with the full text) would
-    // handleSend be triggered — at that point isSlashCommand correctly detects it.
-    const flowCmds = [cmd];
-    expect(isSlashCommand(inserted, flowCmds)).toBe(true);
-    expect(isSlashCommand(`${inserted}focus on auth`, flowCmds)).toBe(true);
+  it('is "unknown" while the command list has not arrived', () => {
+    // The list is empty AND has not been loaded — pi may know a command that
+    // swallows the prompt.
+    expect(commandImageBehaviour('/usage now', [], false)).toBe('unknown');
+    expect(commandImageBehaviour('/usage now', undefined)).toBe('unknown');
+  });
+
+  it('is "carries" for an unknown token once the command list has arrived', () => {
+    // pi sends a prompt whose command it does not know as ordinary text.
+    expect(commandImageBehaviour('/usr/local/bin', typedCmds)).toBe('carries');
+    // An empty list that HAS arrived means the workspace has no commands.
+    expect(commandImageBehaviour('/usr/local/bin', [], true)).toBe('carries');
   });
 });

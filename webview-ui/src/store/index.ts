@@ -312,6 +312,12 @@ interface ChatState {
   _currentAssistantId: string | null;
   /** Slash commands available in this session (from get_commands). */
   commands: PiCommand[];
+  /**
+   * Whether pi's command list has arrived. An empty list that has not arrived
+   * yet is not the same as a workspace without commands — in the first case a
+   * slash command may exist that the composer cannot classify yet.
+   */
+  commandsLoaded: boolean;
   /** Whether the active model accepts image input (from modelState message). */
   supportsImages: boolean;
   /** Human-readable name of the active model (for UI messaging). */
@@ -724,6 +730,7 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
   isStreaming: false,
   _currentAssistantId: null,
   commands: [],
+  commandsLoaded: false,
   supportsImages: false,
   modelName: null,
   showViewDiffButton: true,
@@ -939,7 +946,7 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
 
   flushDialogAnswers: () => set(() => ({ pendingDialogAnswers: [] })),
 
-  setCommands: (commands: PiCommand[]) => set(() => ({ commands })),
+  setCommands: (commands: PiCommand[]) => set(() => ({ commands, commandsLoaded: true })),
 
   setModelState: (state: ModelState | null) =>
     set(() => ({
@@ -1081,6 +1088,7 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
         isStreaming: state.isStreaming,
         _currentAssistantId: state._currentAssistantId,
         commands: state.commands,
+        commandsLoaded: state.commandsLoaded,
         // Carry UI-protocol state through unchanged — dispatchEvents only
         // handles agent render events, never extension_ui_request.
         uiStatuses: state.uiStatuses,

@@ -274,11 +274,15 @@ are ignored with a brief note naming the model.
 
 | Limit | Value |
 | --- | --- |
-| Max size per image | 5 MB decoded |
-| Max total image payload per prompt | 20 MB decoded |
+| Max size per image | 20 MB decoded |
+| Max total image payload per prompt | 40 MB decoded |
 | Max images per prompt | 10 |
 | Accepted formats | PNG, JPEG, GIF, WebP |
 | Max prompt text size | 32 KB (UTF-8) |
+
+> pi shrinks every image itself before the model sees it (auto-resize to ≤2000×2000 and
+> ≤4.5 MB), so a large screenshot is safe to attach — the limit above only guards the
+> channel between the webview and pi.
 
 > Tip: drag the Wingman view to the **secondary (right) side bar** so Source Control stays
 > visible on the left.

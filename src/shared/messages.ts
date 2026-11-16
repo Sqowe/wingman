@@ -18,10 +18,43 @@ import type { AllowedImageMimeType } from './limits';
 
 /** Status of the pi executable after the locator has run. */
 
+/**
+ * What kind of slash command pi reports (`get_commands` → `commands[].source`,
+ * see pi's `docs/rpc-commands.md`).
+ *
+ * - `extension` — registered via `pi.registerCommand()`. pi **executes it and
+ *   swallows the prompt**: the model is never called, so attached images have
+ *   nowhere to go.
+ * - `prompt` — a prompt template (`~/.pi/agent/prompts/*.md`). pi expands the
+ *   template into an ordinary prompt and **keeps the images**.
+ * - `skill` — a skill directory (`/skill:name`). pi inlines the skill body
+ *   into the prompt text and **keeps the images**.
+ *
+ * The distinction matters for image attachments: only `extension` commands
+ * swallow the prompt, so only they may drop the attached images.
+ */
+export type PiCommandSource = 'extension' | 'prompt' | 'skill';
+
+/**
+ * Narrow an untrusted `source` value (pi's JSON response) to a known
+ * {@link PiCommandSource}. Anything else — an unknown value, a missing
+ * field, a non-string — yields `undefined`, which the webview treats as
+ * "not an extension command".
+ */
+export function isPiCommandSource(value: unknown): value is PiCommandSource {
+  return value === 'extension' || value === 'prompt' || value === 'skill';
+}
+
 /** A single slash command returned by pi's get_commands RPC call. */
 export interface PiCommand {
   name: string;
   description: string;
+  /**
+   * Which kind of command this is. `undefined` when pi did not report one
+   * (older pi) — treat that as "not an extension command", because keeping an
+   * image that pi would have carried is the lesser error.
+   */
+  source?: PiCommandSource;
   /**
    * Optional hint for expected arguments, sourced from `argument-hint` frontmatter in prompt
    * templates. Rendered in the slash menu to tell the user what to type after the command name.

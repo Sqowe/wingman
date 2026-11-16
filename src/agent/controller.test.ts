@@ -153,6 +153,45 @@ describe('AgentController.getCommands() — normalization', () => {
     expect(cmds[1].description).toBe('');
   });
 
+  it('carries the command source through to the webview', async () => {
+    // The webview needs to know WHICH kind of command this is: only an
+    // extension command swallows the prompt (and with it the attached
+    // image). A prompt template (/footprint) and a skill (/skill:…) are
+    // expanded by pi into an ordinary prompt that keeps its images.
+    const { controller, provider } = makeController(() => ({
+      type: 'response',
+      success: true,
+      command: 'get_commands',
+      data: {
+        commands: [
+          { name: '/footprint', description: 'Footprint', source: 'prompt' },
+          { name: '/skill:review-fix-loop', description: 'Review', source: 'skill' },
+          { name: '/usage', description: 'Usage', source: 'extension' },
+          { name: '/unknown-kind', description: 'No source' },
+        ],
+      },
+    }));
+    await controller.getCommands();
+    const cmds: PiCommand[] = provider.postCommandsList.mock.calls[0][0];
+    expect(cmds.map((c) => c.source)).toEqual(['prompt', 'skill', 'extension', undefined]);
+  });
+
+  it('drops an unrecognised command source', async () => {
+    const { controller, provider } = makeController(() => ({
+      type: 'response',
+      success: true,
+      command: 'get_commands',
+      data: {
+        commands: [
+          { name: '/weird', description: 'x', source: 'not-a-source' },
+        ],
+      },
+    }));
+    await controller.getCommands();
+    const cmds: PiCommand[] = provider.postCommandsList.mock.calls[0][0];
+    expect(cmds[0].source).toBeUndefined();
+  });
+
   it('handles a non-array commands field gracefully', async () => {
     const { controller, provider } = makeController(() => ({
       type: 'response',

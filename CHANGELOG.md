@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-11-16
+
+### Fixed
+
+- **An attached image is no longer dropped from every task that starts with
+  `/footprint`.** pi knows three kinds of slash command and treats them
+  differently: a prompt template (`/footprint`, `/implement`) and a skill
+  (`/skill:…`) are expanded by pi into an ordinary prompt that still carries
+  its images, while only an extension command (`/usage`, `/mcp`) makes pi
+  swallow the prompt altogether. The composer treated "the text starts with a
+  slash" as "no images allowed" and stripped the attachment from every
+  template task — the picture was read, attached and then silently left out of
+  the prompt, so the model only ever saw the text. The composer now asks pi
+  which kind of command it is (`get_commands` → `source`) and keeps the image
+  for templates and skills. An extension command still drops it, because pi
+  never calls the model for one — and now says so in a note that stays on
+  screen instead of flashing away.
+
+- **A command the composer cannot classify no longer risks the image.** When
+  pi's metadata does not say what a command does — an older pi that reports no
+  command kind, or a prompt sent before the command list had arrived — the
+  image is withheld and the attachment is kept, with a note that says so.
+  Sending an image that pi then discards would lose it silently; keeping it
+  attached leaves the user in control.
+
+- **A screenshot larger than 5 MB is no longer refused.** pi shrinks every
+  image itself before the model sees it (auto-resize to at most 2000×2000 and
+  4.5 MB), so a 7 MB or 20 MB screenshot was safe to send all along — the
+  limit in Wingman was tighter than the model actually needed and rejected
+  files pi would have compressed without trouble. The limit is now 20 MB per
+  image and 40 MB per prompt.
+
+- **A lost image is no longer announced by a note that disappears after five
+  seconds.** A rejected file — wrong format, too large, unreadable, or refused
+  by the clipboard — now leaves a marked warning above the composer that stays
+  until the attachment list changes. A five-second flash is indistinguishable
+  from a silent loss, which is exactly how a dropped image went unnoticed
+  twice.
+
+### Changed
+
+- The image size limits are 20 MB per image and 40 MB per prompt (were 5 MB
+  and 20 MB).
+
 ## [0.4.6] - 2026-10-30
 
 ### Fixed

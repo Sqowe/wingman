@@ -928,6 +928,15 @@ body {
   font-size: 11px;
 }
 
+/* A note that reports a loss (a rejected file, an image that was not sent).
+   It stays on screen until the attachment list changes, so it cannot be
+   missed the way a five-second flash can. */
+.composer__note--sticky {
+  color: var(--vscode-editorWarning-foreground, var(--vscode-editorWarningForeground));
+  border-left: 2px solid var(--vscode-editorWarning-foreground, var(--vscode-editorWarningForeground));
+  padding-left: 6px;
+}
+
 /* Image attachment chips shown above the textarea. */
 .composer__chips {
   display: flex;
