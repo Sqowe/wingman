@@ -107,6 +107,53 @@ export const RELAY_MAX_PAIRS = 64;
 /** Maximum length of a machine, room, device or pair id, in characters. */
 export const RELAY_MAX_ID_CHARS = 128;
 
+/**
+ * The relay's revision of the `v1` contract.
+ *
+ * The path says which envelope a relay speaks; the revision says which
+ * *additions* to it the relay has. A relay greets every host with a
+ * `welcome` that carries it, so the extension can tell an older relay apart
+ * and say "update your relay" rather than fail obscurely. A relay that sends
+ * no `welcome` predates the greeting: it is revision 0.
+ *
+ * - **1** — the `welcome` greeting; a window that reconnects takes its room
+ *   back from the connection it left behind; a phone that is refused is
+ *   told why, with one of the close codes below.
+ */
+export const RELAY_REVISION = 1;
+
+// ─── Close codes ─────────────────────────────────────────────────────────────
+//
+// A browser does not show a page the HTTP status of a refused WebSocket
+// upgrade: the page sees only an abnormal closure (1006), exactly what a
+// dropped network looks like. So the relay refuses a phone — a device or a
+// pairing session — by accepting the connection and closing it at once with
+// one of these codes, which a browser does show. Nothing else is ever sent on
+// such a connection. The same codes close a phone that is already connected
+// when the same thing becomes true of it.
+//
+// The host is refused at the HTTP level: it is not a browser, and its
+// WebSocket client reads the status.
+
+/**
+ * The machine has no window online, or its window has not announced its
+ * devices yet. The phone should try again later.
+ */
+export const RELAY_CLOSE_MACHINE_OFFLINE = 4503;
+
+/**
+ * The machine is online and does not allow this device: it has been unpaired.
+ * The phone has to pair again.
+ */
+export const RELAY_CLOSE_NOT_PAIRED = 4403;
+
+/**
+ * The machine is online and has no such pairing channel: the pairing code
+ * expired, was used, or the window that showed it went away. The phone needs
+ * a new code.
+ */
+export const RELAY_CLOSE_UNKNOWN_PAIRING = 4404;
+
 // ─── Envelope shapes ─────────────────────────────────────────────────────────
 
 /** The host announces that this window is online as `room` of `machine`. */
@@ -187,6 +234,17 @@ export interface RelayPairFrame {
   ct: string;
 }
 
+/**
+ * The relay greets a host as soon as it is connected.
+ *
+ * `rev` is the relay's {@link RELAY_REVISION}. A relay that sends no
+ * `welcome` predates the greeting, which is revision 0.
+ */
+export interface RelayWelcome {
+  op: 'welcome';
+  rev: number;
+}
+
 /** Every envelope the relay may carry, in either direction. */
 export type RelayEnvelope =
   | RelayOpen
@@ -198,7 +256,8 @@ export type RelayEnvelope =
   | RelayRooms
   | RelayDeviceJoined
   | RelayDeviceLeft
-  | RelayPairFrame;
+  | RelayPairFrame
+  | RelayWelcome;
 
 /** Every op the relay understands. */
 export type RelayOp = RelayEnvelope['op'];
@@ -214,8 +273,16 @@ export const RELAY_HOST_OPS: readonly RelayOp[] = [
   'pairFrame',
 ];
 
-/** The ops a device sends. */
-export const RELAY_DEVICE_OPS: readonly RelayOp[] = ['frame', 'pairFrame'];
+/**
+ * The ops a device sends.
+ *
+ * A device's connection carries room traffic only. Pairing has its own
+ * connection, on its own path, with its own list below.
+ */
+export const RELAY_DEVICE_OPS: readonly RelayOp[] = ['frame'];
+
+/** The ops a pairing session — the phone, while it pairs — sends. */
+export const RELAY_PAIR_OPS: readonly RelayOp[] = ['pairFrame'];
 
 /**
  * The ops the relay sends to the host.
@@ -225,6 +292,7 @@ export const RELAY_DEVICE_OPS: readonly RelayOp[] = ['frame', 'pairFrame'];
  * the host knows its own rooms already.
  */
 export const RELAY_TO_HOST_OPS: readonly RelayOp[] = [
+  'welcome',
   'frame',
   'deviceJoined',
   'deviceLeft',
@@ -360,6 +428,14 @@ export function parseRelayEnvelope(raw: unknown): RelayParseResult {
       if (!isId(raw['pairId'])) return { ok: false, reason: 'pairFrame: invalid pairId' };
       if (!isCiphertext(raw['ct'])) return { ok: false, reason: 'pairFrame: invalid ciphertext' };
       return { ok: true, envelope: { op, pairId: raw['pairId'], ct: raw['ct'] } };
+
+    case 'welcome': {
+      const rev = raw['rev'];
+      if (typeof rev !== 'number' || !Number.isInteger(rev) || rev < 1 || rev > 65_535) {
+        return { ok: false, reason: 'welcome: invalid rev' };
+      }
+      return { ok: true, envelope: { op, rev } };
+    }
 
     default:
       return { ok: false, reason: `unknown op: ${op}` };

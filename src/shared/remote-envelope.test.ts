@@ -11,10 +11,16 @@ import {
   RELAY_MAX_ID_CHARS,
   RELAY_MAX_ROOMS,
   byteLengthOfText,
+  RELAY_CLOSE_MACHINE_OFFLINE,
+  RELAY_CLOSE_NOT_PAIRED,
+  RELAY_CLOSE_UNKNOWN_PAIRING,
   RELAY_DEVICE_OPS,
   RELAY_HOST_OPS,
+  RELAY_PAIR_OPS,
+  RELAY_REVISION,
   RELAY_TO_DEVICE_OPS,
   RELAY_TO_HOST_OPS,
+  RELAY_TO_PAIR_OPS,
   decodeRelayEnvelope,
   decodedLengthOf,
   encodeRelayEnvelope,
@@ -275,21 +281,59 @@ describe('the operation tables', () => {
     expect([...RELAY_HOST_OPS].sort()).toEqual(
       ['close', 'devices', 'frame', 'open', 'pairClose', 'pairFrame', 'pairOpen'].sort(),
     );
-    expect([...RELAY_DEVICE_OPS].sort()).toEqual(['frame', 'pairFrame']);
+    // A device's connection carries room traffic only; pairing has its own
+    // connection and its own list.
+    expect([...RELAY_DEVICE_OPS].sort()).toEqual(['frame']);
+    expect([...RELAY_PAIR_OPS].sort()).toEqual(['pairFrame']);
     expect([...RELAY_TO_HOST_OPS].sort()).toEqual(
-      ['deviceJoined', 'deviceLeft', 'frame', 'pairFrame'].sort(),
+      ['deviceJoined', 'deviceLeft', 'frame', 'pairFrame', 'welcome'].sort(),
     );
     expect([...RELAY_TO_DEVICE_OPS].sort()).toEqual(['frame', 'rooms']);
+    expect([...RELAY_TO_PAIR_OPS].sort()).toEqual(['pairFrame']);
   });
 
   it('names no op that the parser does not know', () => {
     for (const op of [
       ...RELAY_HOST_OPS,
       ...RELAY_DEVICE_OPS,
+      ...RELAY_PAIR_OPS,
       ...RELAY_TO_HOST_OPS,
       ...RELAY_TO_DEVICE_OPS,
+      ...RELAY_TO_PAIR_OPS,
     ]) {
-      expect(parseRelayEnvelope({ op })).toBeDefined();
+      // A bare op is missing its fields, so it is refused — but for its
+      // fields, never as an op the parser has not heard of.
+      const result = parseRelayEnvelope({ op });
+      expect(result.ok ? '' : result.reason).not.toMatch(/^unknown op/);
+    }
+  });
+});
+
+describe('the relay revision and the close codes', () => {
+  it('parses the welcome, and rejects one without a usable revision', () => {
+    expect(parseRelayEnvelope({ op: 'welcome', rev: RELAY_REVISION })).toEqual({
+      ok: true,
+      envelope: { op: 'welcome', rev: RELAY_REVISION },
+    });
+    for (const rev of [0, -1, 1.5, '1', null, undefined, 65_536]) {
+      expect(parseRelayEnvelope({ op: 'welcome', rev }).ok).toBe(false);
+    }
+  });
+
+  it('keeps the close codes a phone acts on distinct and in the application range', () => {
+    // A phone retries on "offline", asks to pair again on "not paired", and
+    // asks for a new code on "unknown pairing channel" — three different
+    // actions, so three different codes, all in the range reserved for
+    // applications (4000–4999).
+    const codes = [
+      RELAY_CLOSE_MACHINE_OFFLINE,
+      RELAY_CLOSE_NOT_PAIRED,
+      RELAY_CLOSE_UNKNOWN_PAIRING,
+    ];
+    expect(new Set(codes).size).toBe(codes.length);
+    for (const code of codes) {
+      expect(code).toBeGreaterThanOrEqual(4000);
+      expect(code).toBeLessThanOrEqual(4999);
     }
   });
 });
