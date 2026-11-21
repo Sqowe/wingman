@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The envelope's copy of the relay's contract is in step again. The relay's
+  `src/core/envelope.ts` is the **source** of the two, and
+  `npm run check:envelope` there compares the bodies and fails when they
+  drift apart. The two repositories cannot import each other — the extension
+  is published to the Marketplace, the relay is cloned from source by whoever
+  deploys it — so the contract is kept in step by hand, and this is the
+  guard on that. The check is what showed that the relay's list of the ops a
+  host may send was missing `pairFrame`, an op the host does send.
+
+### Fixed
+
+- The design document said the Node target ignores the host's `?machine=`
+  query. It does not: the query binds the host to its machine at the upgrade,
+  so the host's first `open` must name the same machine, and an `open` for
+  another machine is dropped. The wording is corrected in §5.1 and §15.4, and
+  in the relay's `docs/protocol.md`.
+
 ## [0.4.7] - 2026-11-16
 
 ### Fixed
