@@ -44,7 +44,12 @@ import {
   openHandshakeProof,
 } from './remote-handshake';
 import { parseRemoteHandshakeMessage, parseRemoteInnerMessage } from './remote-messages';
-import { decodeRelayEnvelope, encodeRelayEnvelope, type RelayEnvelope } from './remote-envelope';
+import {
+  RELAY_REVISION,
+  decodeRelayEnvelope,
+  encodeRelayEnvelope,
+  type RelayEnvelope,
+} from './remote-envelope';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;
 const TOKEN = 'relay-token-for-tests';
@@ -169,7 +174,9 @@ describe('handshake — over a real relay', () => {
     relay = started;
 
     // The host is online and announces the device.
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connect(started.hostUrl(MACHINE), { Authorization: `Bearer ${TOKEN}` });
+    // The relay greets a new host before anything else.
+    expect(await host.next()).toEqual({ op: 'welcome', rev: RELAY_REVISION });
     host.send({ op: 'open', machine: MACHINE, room: ROOM });
     host.send({ op: 'devices', machine: MACHINE, devices: [DEVICE] });
     await waitUntil(
@@ -316,7 +323,9 @@ describe('handshake — over a real relay', () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
 
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connect(started.hostUrl(MACHINE), { Authorization: `Bearer ${TOKEN}` });
+    // The relay greets a new host before anything else.
+    expect(await host.next()).toEqual({ op: 'welcome', rev: RELAY_REVISION });
     host.send({ op: 'open', machine: MACHINE, room: ROOM });
     host.send({ op: 'devices', machine: MACHINE, devices: [DEVICE] });
     await waitUntil(

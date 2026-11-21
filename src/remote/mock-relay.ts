@@ -28,20 +28,36 @@
  * ## The rules it does enforce
  *
  * A relay is a security boundary, so the mock enforces the same rules the
- * real relay does, or the host's code would be tested against a weaker
- * relay than it will meet:
+ * real relay does (revision {@link RELAY_REVISION} of the `v1` contract), or
+ * the host's code would be tested against a weaker relay than it will meet —
+ * or a stricter one, which hides the cases the host must handle:
  *
- * - a host is **bound to one machine**, and every machine-scoped operation
- *   it sends applies to that machine alone — room and pairing ids are only
- *   unique *within* a machine, so without the binding one host's `close`
- *   would close every machine's room with that id;
- * - every room has an **owner**, and only the window that opened it may
- *   close it;
- * - a device that reconnects **replaces** the older connection, and the
- *   older one is closed rather than left able to send;
- * - a device that is dropped from the allow-list loses its connection at
- *   once;
+ * - a host is greeted with `welcome` and the relay's revision, first thing;
+ * - a host is **bound to one machine** — by the `?machine=` query of its
+ *   upgrade, which the extension always sends, or else by its first `open` —
+ *   and every machine-scoped operation it sends applies to that machine
+ *   alone. Room and pairing ids are only unique *within* a machine, so
+ *   without the binding one host's `close` would close every machine's room
+ *   with that id;
+ * - every room and pairing channel has an **owner**, and only the window
+ *   that opened it may send on it or close it;
+ * - a newer connection of the machine that opens a room an older one holds
+ *   **takes it over** — that is the window reconnecting — and the older one
+ *   is closed once it holds no room;
+ * - a device or pairing session that reconnects **replaces** the older
+ *   connection, and the older one is closed rather than left able to send;
+ * - the machine admits phones only while a **connected window has announced**
+ *   the device list; a pairing channel is open only while its window is
+ *   connected;
+ * - a phone that may not connect is **accepted and closed at once with a
+ *   close code** — `4503` machine offline, `4403` not paired, `4404` unknown
+ *   pairing channel — because a browser cannot read the HTTP status of a
+ *   refused upgrade; the same codes close a connected phone when the same
+ *   thing becomes true of it;
+ * - a device's connection carries room traffic only;
  * - when a host goes away, its pairing sessions go with it.
+ *
+ * The contract itself is `docs/protocol.md` in the relay repository.
  *
  * ## What it deliberately does not do
  *
@@ -58,16 +74,34 @@ import type { Duplex } from 'node:stream';
 import type { IncomingMessage } from 'node:http';
 import * as http from 'node:http';
 import {
+  RELAY_CLOSE_MACHINE_OFFLINE,
+  RELAY_CLOSE_NOT_PAIRED,
+  RELAY_CLOSE_UNKNOWN_PAIRING,
   RELAY_DEVICE_PATH,
   RELAY_HOST_PATH,
   RELAY_MAX_MESSAGE_BYTES,
   RELAY_MAX_PAIRS,
   RELAY_MAX_ROOMS,
   RELAY_PAIR_PATH,
+  RELAY_REVISION,
   decodeRelayEnvelope,
   encodeRelayEnvelope,
   type RelayEnvelope,
 } from '../shared/remote-envelope';
+
+/** How a phone is refused: the close code and the reason it reads. */
+interface Refusal {
+  code: number;
+  reason: string;
+}
+
+/** The refusals, worded exactly as the relay words them. */
+const MACHINE_OFFLINE: Refusal = { code: RELAY_CLOSE_MACHINE_OFFLINE, reason: 'machine offline' };
+const NOT_PAIRED: Refusal = { code: RELAY_CLOSE_NOT_PAIRED, reason: 'not paired' };
+const UNKNOWN_PAIRING: Refusal = {
+  code: RELAY_CLOSE_UNKNOWN_PAIRING,
+  reason: 'unknown pairing channel',
+};
 
 /** Options for {@link MockRelay.start}. */
 export interface MockRelayOptions {
@@ -130,8 +164,20 @@ interface MachineState {
   roomOwners: Map<string, WebSocket>;
   /** Every open room of the machine. */
   rooms: Set<string>;
-  /** The device ids the host has announced. */
+  /**
+   * The device ids the machine allows — the latest announcement, as in the
+   * relay. The list is the machine's: every window announces the same one
+   * from the shared secret storage, so each announcement replaces it, and
+   * when two differ the latest is the newer truth.
+   */
   allowedDevices: Set<string>;
+  /**
+   * The host connections that have announced the device list on their
+   * current connection. Readiness belongs to them: phones are admitted only
+   * while one of them is still connected, so a reconnecting window that was
+   * the only announcer is not ready until it announces again.
+   */
+  announcers: Set<WebSocket>;
   /** Connected devices, by id. */
   devices: Map<string, DeviceConnection>;
   /** Pairing channels the host has opened, by pair id. */
@@ -217,9 +263,15 @@ export class MockRelay {
     return `ws://127.0.0.1:${this._port}`;
   }
 
-  /** The URL the host connects to. */
-  public get hostUrl(): string {
-    return `${this.baseUrl}${RELAY_HOST_PATH}`;
+  /**
+   * The URL a host connects to.
+   *
+   * It carries the machine, as the extension's always does: the Cloudflare
+   * target cannot route the upgrade without it, and both targets bind the
+   * host to it before a single frame is exchanged.
+   */
+  public hostUrl(machine: string): string {
+    return `${this.baseUrl}${RELAY_HOST_PATH}?machine=${encodeURIComponent(machine)}`;
   }
 
   /** The URL a device connects to. */
@@ -301,15 +353,26 @@ export class MockRelay {
   // ─── Connection handling ───────────────────────────────────────────────────
 
   /**
-   * Decide a connection at the HTTP level, before the WebSocket handshake.
+   * Decide a connection before anything is routed on it.
    *
-   * A refused connection is refused as an HTTP error rather than accepted and
-   * then closed: the caller learns at once that it has no business being
-   * here, and no ciphertext is ever exchanged with a stranger.
+   * A host, a malformed request and a request over the rate limit are
+   * refused as an HTTP error before the WebSocket handshake. A phone — a
+   * device or a pairing session — that may not connect is accepted and closed
+   * at once with a close code instead, because a browser shows a page the
+   * code but never the status. Either way no ciphertext is ever exchanged
+   * with a stranger.
    */
   private _onUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
     const url = new URL(request.url ?? '/', 'http://localhost');
     const path = url.pathname;
+
+    // Every path is limited, and the limit comes first — as in the relay.
+    if (!this._allowByIp(request)) {
+      if (path === RELAY_HOST_PATH) this._stats.hostsRefused++;
+      else if (path === RELAY_DEVICE_PATH) this._stats.devicesRefused++;
+      rejectUpgrade(socket, 429, 'rate limited');
+      return;
+    }
 
     if (path === RELAY_HOST_PATH) {
       if (this._options.requireToken) {
@@ -320,13 +383,9 @@ export class MockRelay {
           return;
         }
       }
-      if (!this._allowByIp(request)) {
-        this._stats.hostsRefused++;
-        rejectUpgrade(socket, 429, 'rate limited');
-        return;
-      }
       this._stats.hostsAccepted++;
-      this._accept(request, socket, head, 'host');
+      // The machine the host names in its query binds it at the upgrade.
+      this._accept(request, socket, head, 'host', url.searchParams.get('machine') ?? '');
       return;
     }
 
@@ -338,12 +397,10 @@ export class MockRelay {
         rejectUpgrade(socket, 400, 'machine and device are required');
         return;
       }
-      const state = this._machines.get(machine);
-      // A device whose id the host has not announced is refused before any
-      // ciphertext is exchanged.
-      if (!state?.hosts.size || !state.allowedDevices.has(device)) {
+      const refusal = this._deviceRefusal(machine, device);
+      if (refusal) {
         this._stats.devicesRefused++;
-        rejectUpgrade(socket, 403, 'unknown device');
+        this._refuseAfterUpgrade(request, socket, head, refusal);
         return;
       }
       this._accept(request, socket, head, 'device', machine, device);
@@ -357,9 +414,9 @@ export class MockRelay {
         rejectUpgrade(socket, 400, 'machine and pair are required');
         return;
       }
-      const state = this._machines.get(machine);
-      if (!state?.hosts.size || !state.announcedPairs.has(pairId)) {
-        rejectUpgrade(socket, 403, 'unknown pairing channel');
+      const refusal = this._pairRefusal(machine, pairId);
+      if (refusal) {
+        this._refuseAfterUpgrade(request, socket, head, refusal);
         return;
       }
       this._accept(request, socket, head, 'pair', machine, '', pairId);
@@ -367,6 +424,59 @@ export class MockRelay {
     }
 
     rejectUpgrade(socket, 404, 'unknown path');
+  }
+
+  /**
+   * Why a device may not connect, or `undefined` when it may.
+   *
+   * The machine is ready for phones only while a window that is connected
+   * now has announced the device list; until then a phone is told the
+   * machine is offline — never that it was unpaired.
+   */
+  private _deviceRefusal(machine: string, device: string): Refusal | undefined {
+    const state = this._machines.get(machine);
+    if (!state || state.hosts.size === 0 || !this._hasLiveAnnouncer(state)) {
+      return MACHINE_OFFLINE;
+    }
+    return state.allowedDevices.has(device) ? undefined : NOT_PAIRED;
+  }
+
+  /** Why a pairing session may not connect, or `undefined` when it may. */
+  private _pairRefusal(machine: string, pairId: string): Refusal | undefined {
+    const state = this._machines.get(machine);
+    if (!state || state.hosts.size === 0) return MACHINE_OFFLINE;
+    const owner = state.pairOwners.get(pairId);
+    // A channel is open only while the window that announced it is connected.
+    if (!state.announcedPairs.has(pairId) || !owner || !state.hosts.has(owner)) {
+      return UNKNOWN_PAIRING;
+    }
+    return undefined;
+  }
+
+  /** Whether a window that is connected right now has announced the devices. */
+  private _hasLiveAnnouncer(state: MachineState): boolean {
+    for (const host of state.announcers) {
+      if (state.hosts.has(host)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Refuse a phone: accept its connection and close it at once with a code.
+   *
+   * Nothing but the close is ever sent on it, and it never joins a machine.
+   */
+  private _refuseAfterUpgrade(
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    refusal: Refusal,
+  ): void {
+    this._sockets.add(socket);
+    this._server.handleUpgrade(request, socket, head, (ws) => {
+      ws.on('error', () => ws.terminate());
+      ws.close(refusal.code, refusal.reason);
+    });
   }
 
   private _accept(
@@ -381,11 +491,18 @@ export class MockRelay {
     this._sockets.add(socket);
     this._server.handleUpgrade(request, socket, head, (ws) => {
       if (role === 'host') {
+        // A host that named its machine in the query is bound to it now,
+        // before a single frame is exchanged, and counts as the machine's
+        // window from this moment.
+        if (machine) {
+          this._hostMachines.set(ws, machine);
+          this._ensureMachine(machine).hosts.set(ws, new Set());
+        }
         ws.on('message', (data: Buffer) => this._onHostMessage(ws, data));
-        ws.on('close', (code: number, reason: Buffer) => {
-        this._onHostClosed(ws);
-      });
+        ws.on('close', () => this._onHostClosed(ws));
         ws.on('error', (err: Error) => this._onSocketError(ws, err));
+        // The greeting comes before anything else on the connection.
+        this._send(ws, { op: 'welcome', rev: RELAY_REVISION });
         return;
       }
       if (role === 'device') {
@@ -471,11 +588,17 @@ export class MockRelay {
           return;
         }
         const state = this._ensureMachine(envelope.machine);
-        // A room belongs to one window.
+        // The first `open` binds a host that named no machine in its query.
+        // The binding comes before anything else, so that the machine counts
+        // this connection as one of its windows from here on — a hand-over
+        // below must not mistake the old connection for the last window.
+        if (!bound) this._hostMachines.set(socket, envelope.machine);
+        if (!state.hosts.has(socket)) state.hosts.set(socket, new Set());
+        // A room held by another connection of this machine is this window
+        // coming back — the newer connection takes it over.
         const owner = state.roomOwners.get(envelope.room);
         if (owner && owner !== socket) {
-          this._stats.framesDropped++;
-          return;
+          this._handOverRoom(state, envelope.room, owner);
         }
         // The machine's rooms are bounded — a `rooms` report beyond the limit
         // would be an envelope the relay's own parser rejects, and the devices
@@ -484,8 +607,6 @@ export class MockRelay {
           this._stats.framesDropped++;
           return;
         }
-        this._hostMachines.set(socket, envelope.machine);
-        state.hosts.set(socket, new Set(state.hosts.get(socket) ?? []));
         state.roomOwners.set(envelope.room, socket);
         state.rooms.add(envelope.room);
         state.hosts.get(socket)?.add(envelope.room);
@@ -516,16 +637,23 @@ export class MockRelay {
         }
         const state = this._ensureMachine(bound);
         state.allowedDevices = new Set(envelope.devices);
+        // This connection has spoken: the machine may admit phones while it
+        // stays connected.
+        state.announcers.add(socket);
         // A device that is no longer on the list loses its connection at
-        // once — it must not keep sending until it happens to disconnect.
+        // once — it must not keep sending until it happens to disconnect —
+        // and is told why, with the code it would be refused with now.
         for (const [device, connection] of [...state.devices]) {
           if (state.allowedDevices.has(device)) continue;
           state.devices.delete(device);
+          for (const room of connection.rooms) {
+            this._send(this._hostForRoom(state, room), { op: 'deviceLeft', room, device });
+          }
           connection.rooms.clear();
-          // Terminated rather than closed: a revoked device may not keep
-          // sending, and the closing handshake takes a moment.
+          // Nothing it sends from here on is read: the closing handshake
+          // takes a moment, and a revoked device may not use it.
           connection.socket.removeAllListeners('message');
-          connection.socket.terminate();
+          connection.socket.close(NOT_PAIRED.code, NOT_PAIRED.reason);
         }
         return;
       }
@@ -667,21 +795,9 @@ export class MockRelay {
         });
         return;
       }
-      case 'pairFrame': {
-        // The channel must be announced, and the response goes to the window
-        // that opened it — not to whichever host happens to be first.
-        const owner = state.pairOwners.get(envelope.pairId);
-        if (
-          !owner ||
-          !state.announcedPairs.has(envelope.pairId) ||
-          !state.hosts.has(owner)
-        ) {
-          this._stats.framesDropped++;
-          return;
-        }
-        this._send(owner, { op: 'pairFrame', pairId: envelope.pairId, ct: envelope.ct });
-        return;
-      }
+      // A device's connection carries room traffic only: pairing has its own
+      // connection, admitted for one channel. A `pairFrame` here falls
+      // through to the refusal below.
       default:
         this._stats.framesMalformed++;
         return;
@@ -740,10 +856,12 @@ export class MockRelay {
       if (state.roomOwners.get(room) === socket) state.roomOwners.delete(room);
     }
     state.hosts.delete(socket);
+    // What this connection announced goes with it.
+    state.announcers.delete(socket);
 
     // The pairing channels **this window** opened go with it too — a pairing
-    // session that outlived its host has nothing to talk to. Another
-    // window's channels are none of its business.
+    // session that outlived its host has nothing to talk to, and the code it
+    // scanned is gone. Another window's channels are none of its business.
     for (const [pairId, owner] of [...state.pairOwners]) {
       if (owner !== socket) continue;
       state.pairOwners.delete(pairId);
@@ -751,7 +869,7 @@ export class MockRelay {
       const pairSocket = state.pairs.get(pairId);
       if (pairSocket) {
         state.pairs.delete(pairId);
-        pairSocket.close(1001, 'host gone');
+        pairSocket.close(UNKNOWN_PAIRING.code, UNKNOWN_PAIRING.reason);
       }
     }
 
@@ -760,11 +878,42 @@ export class MockRelay {
       this._sendRooms(state);
       return;
     }
-    // Tell the devices the rooms are gone *before* closing them.
+    // Tell the devices the rooms are gone *before* closing them — with the
+    // code a phone that connects now would be refused with.
     this._sendRooms(state);
-    for (const device of state.devices.values()) device.socket.close(1001, 'host gone');
+    for (const device of state.devices.values()) {
+      device.socket.close(MACHINE_OFFLINE.code, MACHINE_OFFLINE.reason);
+    }
+    for (const pair of state.pairs.values()) pair.close(MACHINE_OFFLINE.code, MACHINE_OFFLINE.reason);
     state.devices.clear();
+    state.pairs.clear();
     this._machines.delete(machine);
+  }
+
+  /**
+   * Take a room away from the connection that holds it, for a newer
+   * connection of the same machine — the window coming back.
+   *
+   * The devices see the room go offline here and come back when the newer
+   * connection's `open` is applied: their encrypted sessions were with the old
+   * connection. The old connection is revoked at once, and closed, once it
+   * holds no room — what it announced goes with it, so the window is not
+   * ready for phones until it announces again on its new connection.
+   */
+  private _handOverRoom(state: MachineState, room: string, previous: WebSocket): void {
+    this._leaveRoom(state, room, previous);
+    state.rooms.delete(room);
+    state.roomOwners.delete(room);
+    const previousRooms = state.hosts.get(previous);
+    previousRooms?.delete(room);
+    this._sendRooms(state);
+    if (previousRooms && previousRooms.size === 0) {
+      // Revoked now rather than when its close arrives: nothing it sends from
+      // here on is read, and its state is gone at once.
+      previous.removeAllListeners('message');
+      this._onHostClosed(previous);
+      previous.close(1000, 'replaced');
+    }
   }
 
   private _onDeviceClosed(connection: DeviceConnection): void {
@@ -796,6 +945,7 @@ export class MockRelay {
         roomOwners: new Map(),
         rooms: new Set(),
         allowedDevices: new Set(),
+        announcers: new Set(),
         devices: new Map(),
         announcedPairs: new Set(),
         pairOwners: new Map(),
@@ -809,12 +959,6 @@ export class MockRelay {
   /** The host that owns a room. */
   private _hostForRoom(state: MachineState, room: string): WebSocket | undefined {
     return state.roomOwners.get(room);
-  }
-
-  /** Any host of a machine. */
-  private _anyHost(state: MachineState): WebSocket | undefined {
-    const first = state.hosts.keys().next();
-    return first.done ? undefined : first.value;
   }
 
   /**

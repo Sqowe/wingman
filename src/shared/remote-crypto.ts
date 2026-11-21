@@ -64,11 +64,13 @@
  *
  * - **IV** — 4 bytes of direction tag ‖ 8 bytes of counter, big-endian.
  *   The counter starts at 0 and must grow by *exactly one* per frame. The
- *   receiver checks the counter **before** decrypting: AES-GCM authenticates
- *   the ciphertext but *not* the IV, so a frame whose IV was tampered with
- *   would still decrypt. Comparing the counter first is what makes a replayed
- *   or reordered frame fail, and it also means the check cannot be turned into
- *   a decryption oracle.
+ *   receiver checks the counter **before** decrypting. Not because the IV is
+ *   unprotected — it is: GCM derives its tag mask from the IV, so a frame
+ *   whose IV was changed fails authentication (NIST SP 800-38D) — but because
+ *   authentication alone cannot see a frame that is *replayed unchanged*, or
+ *   two genuine frames that arrive in the wrong order: each of those carries
+ *   a valid tag. The expected counter is what rejects them, and checking it
+ *   first means such a frame costs no decryption.
  * - **AAD** — `room ‖ device`, length-prefixed so the concatenation is
  *   unambiguous. It binds a frame to one room and one device: a frame stolen
  *   from another room will not authenticate.
@@ -690,9 +692,10 @@ export async function sealFrame(
  *
  * `expectedCounter` is the counter the frame must carry: the first frame of a
  * connection is 0, and every frame after it must be exactly one higher. A
- * gap, a repeat or a reordered frame fails here — **before** decryption,
- * because AES-GCM does not authenticate the IV and a frame whose counter was
- * tampered with would otherwise decrypt cleanly.
+ * gap, a repeat or a reordered frame fails here — **before** decryption. A
+ * frame whose counter was *rewritten* would fail authentication anyway (GCM
+ * derives its tag mask from the IV); the check is for genuine frames that
+ * arrive again or out of order, which authenticate perfectly well.
  *
  * `expectedDirection` is checked the same way: a frame captured from the
  * other direction of the same connection must not be accepted.

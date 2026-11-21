@@ -11,6 +11,7 @@ import {
   DIRECTION_DEVICE_TO_HOST,
   DIRECTION_HOST_TO_DEVICE,
   derivePairKey,
+  FRAME_IV_BYTES,
   FRAME_TAG_BYTES,
   REMOTE_NONCE_BYTES,
   RemoteCryptoError,
@@ -320,10 +321,10 @@ describe('sealFrame / openFrame', () => {
   });
 
   /**
-   * AES-GCM authenticates the ciphertext but *not* the IV, so a frame whose
-   * counter was altered would still decrypt. The counter check is what makes
-   * a replay or a reorder fail — and it has to happen before decryption, or
-   * the check would be a decryption oracle.
+   * A replayed or reordered frame is a *genuine* frame — unchanged, with a
+   * valid tag — so authentication alone accepts it. The counter check is what
+   * makes it fail, and it happens before decryption, so such a frame costs
+   * none.
    */
   it('rejects a replayed frame', async () => {
     const key = await buildKey();
@@ -335,6 +336,21 @@ describe('sealFrame / openFrame', () => {
     await expect(
       openFrame(crypto, key, 1, DIRECTION_HOST_TO_DEVICE, aad, sealed),
     ).rejects.toMatchObject({ code: 'counter-mismatch' });
+  });
+
+  it('fails authentication when the counter in the IV was rewritten', async () => {
+    // The IV is protected: GCM derives its tag mask from it. A frame whose
+    // counter was changed to the one the receiver expects passes the counter
+    // check and is then refused by authentication.
+    const key = await buildKey();
+    const aad = frameAad('room-1', 'device-1');
+    const sealed = await sealFrame(crypto, key, 0, DIRECTION_HOST_TO_DEVICE, aad, utf8('payload'));
+    const rewritten = sealed.slice();
+    rewritten[FRAME_IV_BYTES - 1] ^= 0x01; // counter 0 → 1, the last IV byte
+    expect(frameCounter(rewritten.subarray(0, FRAME_IV_BYTES))).toBe(1);
+    await expect(
+      openFrame(crypto, key, 1, DIRECTION_HOST_TO_DEVICE, aad, rewritten),
+    ).rejects.toMatchObject({ code: 'auth-failed' });
   });
 
   it('rejects a frame with a counter gap', async () => {

@@ -10,8 +10,13 @@ import { WebSocket } from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MockRelay } from './mock-relay';
 import {
+  RELAY_CLOSE_MACHINE_OFFLINE,
+  RELAY_CLOSE_NOT_PAIRED,
+  RELAY_CLOSE_UNKNOWN_PAIRING,
+  RELAY_HOST_PATH,
   RELAY_MAX_PAIRS,
   RELAY_MAX_ROOMS,
+  RELAY_REVISION,
   decodeRelayEnvelope,
   encodeRelayEnvelope,
   type RelayEnvelope,
@@ -171,13 +176,38 @@ function closedClient(client: TestClient, timeoutMs = 2000): Promise<number> {
   return client.waitForClose(timeoutMs);
 }
 
+/**
+ * Connect a host the way the extension does — with its machine in the query
+ * and the relay token — and read the relay's greeting, which comes first.
+ */
+async function connectHost(started: MockRelay, machine = 'machine-1'): Promise<TestClient> {
+  const host = await connect(started.hostUrl(machine), { Authorization: `Bearer ${TOKEN}` });
+  expect(await host.next()).toEqual({ op: 'welcome', rev: RELAY_REVISION });
+  return host;
+}
+
+/**
+ * Connect a phone that the relay is expected to refuse, and return the
+ * close code it was refused with.
+ *
+ * A refused phone is accepted and closed at once with a code — a browser
+ * cannot read the status of a refused upgrade — so the connection opens,
+ * and nothing but the close arrives on it.
+ */
+async function refusedWith(url: string): Promise<number> {
+  const client = await connect(url);
+  const code = await client.waitForClose();
+  expect(client.received()).toEqual([]);
+  return code;
+}
+
 /** Start a relay with a host connected and one room open. */
 async function startWithHost(
   options: Partial<Parameters<typeof MockRelay.start>[0]> = {},
 ): Promise<{ relay: MockRelay; host: TestClient }> {
   const started = await MockRelay.start({ token: TOKEN, ...options });
   relay = started;
-  const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+  const host = await connectHost(started);
   host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
   host.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
   // The relay processes the host's messages on its own; wait until they are
@@ -193,7 +223,7 @@ describe('MockRelay — host authentication', () => {
   it('accepts a host that presents the relay token', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     expect(host.socket.readyState).toBe(WebSocket.OPEN);
     expect(started.stats.hostsAccepted).toBe(1);
   });
@@ -202,14 +232,14 @@ describe('MockRelay — host authentication', () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
     // The server refuses the upgrade, so the client sees an error.
-    await expect(connect(started.hostUrl, { Authorization: 'Bearer wrong' })).rejects.toThrow();
+    await expect(connect(started.hostUrl('machine-1'), { Authorization: 'Bearer wrong' })).rejects.toThrow();
     expect(started.stats.hostsRefused).toBe(1);
   });
 
   it('refuses a host with no token at all', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    await expect(connect(started.hostUrl)).rejects.toThrow();
+    await expect(connect(started.hostUrl('machine-1'))).rejects.toThrow();
     expect(started.stats.hostsRefused).toBe(1);
   });
 });
@@ -222,17 +252,34 @@ describe('MockRelay — device allow-list', () => {
     expect(started.stats.devicesAccepted).toBe(1);
   });
 
-  it('refuses a device the host did not announce', async () => {
+  it('refuses a device the host did not announce, saying it is not paired', async () => {
     const { relay: started } = await startWithHost();
-    await expect(connect(started.deviceUrl('machine-1', 'stranger'))).rejects.toThrow();
+    expect(await refusedWith(started.deviceUrl('machine-1', 'stranger'))).toBe(
+      RELAY_CLOSE_NOT_PAIRED,
+    );
     expect(started.stats.devicesRefused).toBe(1);
   });
 
-  it('refuses a device for a machine with no host online', async () => {
+  it('refuses a device for a machine with no host online, saying it is offline', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    await expect(connect(started.deviceUrl('machine-1', 'device-1'))).rejects.toThrow();
+    expect(await refusedWith(started.deviceUrl('machine-1', 'device-1'))).toBe(
+      RELAY_CLOSE_MACHINE_OFFLINE,
+    );
     expect(started.stats.devicesRefused).toBe(1);
+  });
+
+  it('says the machine is offline while its window has not announced the devices', async () => {
+    // A window that has just come back opens its room before it sends its
+    // device list; a phone in between must not be told it was unpaired.
+    const started = await MockRelay.start({ token: TOKEN });
+    relay = started;
+    const host = await connectHost(started);
+    host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
+    await waitUntil(() => started.hasRoom('machine-1', 'room-1'), 'the room to open');
+    expect(await refusedWith(started.deviceUrl('machine-1', 'device-1'))).toBe(
+      RELAY_CLOSE_MACHINE_OFFLINE,
+    );
   });
 
   it('refuses a device connection without a device id', async () => {
@@ -270,6 +317,209 @@ describe('MockRelay — rooms', () => {
     await device.next();
     host.socket.close();
     expect(await device.next()).toEqual({ op: 'rooms', rooms: [] });
+    // And the phone is told the machine went offline, not that it was
+    // unpaired.
+    expect(await device.waitForClose()).toBe(RELAY_CLOSE_MACHINE_OFFLINE);
+  });
+});
+
+describe('MockRelay — revision 1 of the relay contract', () => {
+  it('greets a host with the relay revision, before anything else', async () => {
+    const started = await MockRelay.start({ token: TOKEN });
+    relay = started;
+    const host = await connect(started.hostUrl('machine-1'), { Authorization: `Bearer ${TOKEN}` });
+    expect(await host.next()).toEqual({ op: 'welcome', rev: RELAY_REVISION });
+  });
+
+  it('binds a host to the machine in its query, before it sends anything', async () => {
+    const started = await MockRelay.start({ token: TOKEN });
+    relay = started;
+    const host = await connectHost(started, 'machine-1');
+    // An open for another machine is dropped; the one for its own is applied.
+    host.send({ op: 'open', machine: 'machine-2', room: 'room-x' });
+    host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
+    await waitUntil(() => started.hasRoom('machine-1', 'room-1'), 'the room to open');
+    expect(started.hasRoom('machine-2', 'room-x')).toBe(false);
+  });
+
+  it('binds a host with no machine in its query on its first open', async () => {
+    const started = await MockRelay.start({ token: TOKEN });
+    relay = started;
+    const host = await connect(`${started.baseUrl}${RELAY_HOST_PATH}`, {
+      Authorization: `Bearer ${TOKEN}`,
+    });
+    expect(await host.next()).toEqual({ op: 'welcome', rev: RELAY_REVISION });
+    host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
+    host.send({ op: 'open', machine: 'machine-2', room: 'room-x' });
+    host.send({ op: 'open', machine: 'machine-1', room: 'room-2' });
+    await waitUntil(() => started.hasRoom('machine-1', 'room-2'), 'the second room to open');
+    expect(started.hasRoom('machine-2', 'room-x')).toBe(false);
+  });
+
+  it('hands the room to a window that reconnects while its old connection lingers', async () => {
+    // After a network change the relay often still holds the window's old
+    // connection when the window connects again with the same room id.
+    const { relay: started, host: oldHost } = await startWithHost();
+    const device = await connect(started.deviceUrl('machine-1', 'device-1'));
+    expect(await device.next()).toEqual({ op: 'rooms', rooms: ['room-1'] });
+    device.send({ op: 'frame', room: 'room-1', ct: 'QUFBQQ==' });
+    await nextOf(oldHost, 'frame');
+
+    const oldClosed = oldHost.waitForClose();
+    const newHost = await connectHost(started);
+    newHost.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
+
+    // The device sees the room go away and come back: its session was with
+    // the old connection.
+    expect(await device.next()).toEqual({ op: 'rooms', rooms: [] });
+    for (;;) {
+      const envelope = await device.next();
+      if (envelope.op === 'rooms' && envelope.rooms.includes('room-1')) break;
+    }
+    expect(await oldClosed).toBe(1000);
+
+    // The room's traffic goes to the new connection, and the device joins
+    // the room afresh.
+    device.send({ op: 'frame', room: 'room-1', ct: 'QkJCQg==' });
+    expect(await newHost.next()).toEqual({
+      op: 'deviceJoined',
+      room: 'room-1',
+      device: 'device-1',
+    });
+    expect(await newHost.next()).toEqual({
+      op: 'frame',
+      room: 'room-1',
+      device: 'device-1',
+      ct: 'QkJCQg==',
+    });
+  });
+
+  it('takes only the handed-over room from an older connection that holds another', async () => {
+    // The relay's rule, mirrored: the older connection is closed once it
+    // holds no room (relay: `_handOverRoom`, and its router test "keeps an
+    // older connection that still holds another room"). A window holds one
+    // room, so in practice the older connection is always closed — but a
+    // stricter mock would test the extension against a relay that does not
+    // exist. What must hold either way: the older connection loses every
+    // right over the room it gave up.
+    const { relay: started, host: oldHost } = await startWithHost();
+    oldHost.send({ op: 'open', machine: 'machine-1', room: 'room-2' });
+    await waitUntil(() => started.hasRoom('machine-1', 'room-2'), 'the second room');
+    const device = await connect(started.deviceUrl('machine-1', 'device-1'));
+    expect(await device.next()).toEqual({ op: 'rooms', rooms: ['room-1', 'room-2'] });
+
+    const newHost = await connectHost(started);
+    newHost.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
+    let sawGone = false;
+    for (;;) {
+      const envelope = await device.next();
+      if (envelope.op !== 'rooms') continue;
+      if (!envelope.rooms.includes('room-1')) sawGone = true;
+      if (sawGone && envelope.rooms.includes('room-1')) break;
+    }
+
+    // Into the room it gave up, the older connection can no longer write;
+    // into the room it still holds, it can. A frame sent after the forbidden
+    // one on the same connection arrives only once that one was dealt with.
+    oldHost.send({ op: 'frame', room: 'room-1', device: 'device-1', ct: 'Q0NDQw==' });
+    oldHost.send({ op: 'frame', room: 'room-2', device: 'device-1', ct: 'RERERA==' });
+    expect(await nextOf(device, 'frame')).toEqual({
+      op: 'frame',
+      room: 'room-2',
+      device: 'device-1',
+      ct: 'RERERA==',
+    });
+    // Nor can it close it.
+    oldHost.send({ op: 'close', room: 'room-1' });
+    oldHost.send({ op: 'close', room: 'room-2' });
+    await waitUntil(() => !started.hasRoom('machine-1', 'room-2'), 'its own room to close');
+    expect(started.hasRoom('machine-1', 'room-1')).toBe(true);
+    // Once it holds no room it is no different from any other window
+    // without one: still connected, owning nothing.
+    expect(oldHost.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('keeps the latest list when its announcer leaves and another announcer stays', async () => {
+    // As in the relay: the list is the machine's — every window announces
+    // the same one from the shared secret storage — so the latest
+    // announcement is the newer truth, and it is not rolled back to an older
+    // window's list when the latest announcer leaves.
+    const started = await MockRelay.start({ token: TOKEN });
+    relay = started;
+    const hostA = await connectHost(started);
+    const hostB = await connectHost(started);
+    hostA.send({ op: 'open', machine: 'machine-1', room: 'room-a' });
+    hostB.send({ op: 'open', machine: 'machine-1', room: 'room-b' });
+    hostA.send({ op: 'devices', machine: 'machine-1', devices: ['device-a'] });
+    await waitUntil(() => started.hasDevice('machine-1', 'device-a'), "A's announcement");
+    hostB.send({ op: 'devices', machine: 'machine-1', devices: ['device-b'] });
+    await waitUntil(() => started.hasDevice('machine-1', 'device-b'), "B's announcement");
+
+    const bClosed = hostB.waitForClose();
+    hostB.close();
+    await bClosed;
+    await waitUntil(() => !started.hasRoom('machine-1', 'room-b'), "B's room to go");
+
+    // A has announced and is connected, so the machine is ready; the list is
+    // B's, the latest.
+    const deviceB = await connect(started.deviceUrl('machine-1', 'device-b'));
+    expect(await deviceB.next()).toEqual({ op: 'rooms', rooms: ['room-a'] });
+    expect(await refusedWith(started.deviceUrl('machine-1', 'device-a'))).toBe(
+      RELAY_CLOSE_NOT_PAIRED,
+    );
+  });
+
+  it('is not ready for phones after a reconnect until the window announces again', async () => {
+    const { relay: started, host: oldHost } = await startWithHost();
+    const newHost = await connectHost(started);
+    newHost.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
+    // The old connection is closed once its room is handed over.
+    expect(await oldHost.waitForClose()).toBe(1000);
+    // The list the old connection announced is not the new one's.
+    expect(await refusedWith(started.deviceUrl('machine-1', 'device-1'))).toBe(
+      RELAY_CLOSE_MACHINE_OFFLINE,
+    );
+    newHost.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
+    await waitUntil(() => started.hasDevice('machine-1', 'device-1'), 'the announcement');
+    const device = await connect(started.deviceUrl('machine-1', 'device-1'));
+    expect(await device.next()).toEqual({ op: 'rooms', rooms: ['room-1'] });
+  });
+
+  it('drops a pairing frame sent over a device connection', async () => {
+    const { relay: started, host } = await startWithHost();
+    host.send({ op: 'pairOpen', machine: 'machine-1', pairId: 'pair-1' });
+    await waitUntil(() => started.hasPair('machine-1', 'pair-1'), 'the pairing channel');
+    const device = await connect(started.deviceUrl('machine-1', 'device-1'));
+    await device.next();
+    // The relay keeps one connection's order, so the room frame sent after
+    // the forbidden one arrives only after it was dealt with — and would
+    // arrive after it, had it been forwarded.
+    device.send({ op: 'pairFrame', pairId: 'pair-1', ct: 'Q0NDQw==' });
+    device.send({ op: 'frame', room: 'room-1', ct: 'RERERA==' });
+    expect(await host.next()).toEqual({ op: 'deviceJoined', room: 'room-1', device: 'device-1' });
+    expect(await host.next()).toEqual({
+      op: 'frame',
+      room: 'room-1',
+      device: 'device-1',
+      ct: 'RERERA==',
+    });
+  });
+
+  it('refuses a pairing session whose window left, though another window stays', async () => {
+    const started = await MockRelay.start({ token: TOKEN });
+    relay = started;
+    const hostA = await connectHost(started);
+    const hostB = await connectHost(started);
+    hostA.send({ op: 'open', machine: 'machine-1', room: 'room-a' });
+    hostB.send({ op: 'open', machine: 'machine-1', room: 'room-b' });
+    hostA.send({ op: 'pairOpen', machine: 'machine-1', pairId: 'pair-1' });
+    await waitUntil(() => started.hasPair('machine-1', 'pair-1'), 'the pairing channel');
+
+    hostA.close();
+    await waitUntil(() => !started.hasPair('machine-1', 'pair-1'), 'the channel to go');
+    expect(await refusedWith(started.pairUrl('machine-1', 'pair-1'))).toBe(
+      RELAY_CLOSE_UNKNOWN_PAIRING,
+    );
   });
 });
 
@@ -368,7 +618,17 @@ describe('MockRelay — pairing', () => {
 
   it('refuses a pairing connection for a channel the host did not open', async () => {
     const { relay: started } = await startWithHost();
-    await expect(connect(started.pairUrl('machine-1', 'pair-unknown'))).rejects.toThrow();
+    expect(await refusedWith(started.pairUrl('machine-1', 'pair-unknown'))).toBe(
+      RELAY_CLOSE_UNKNOWN_PAIRING,
+    );
+  });
+
+  it('refuses a pairing connection for a machine with no host online', async () => {
+    const started = await MockRelay.start({ token: TOKEN });
+    relay = started;
+    expect(await refusedWith(started.pairUrl('machine-1', 'pair-1'))).toBe(
+      RELAY_CLOSE_MACHINE_OFFLINE,
+    );
   });
 
   it('routes a pairing frame from the phone to the host', async () => {
@@ -404,7 +664,8 @@ describe('MockRelay — pairing', () => {
     );
     const pairing = await connect(started.pairUrl('machine-1', 'pair-1'));
     host.send({ op: 'pairClose', pairId: 'pair-1' });
-    expect(await closed(pairing.socket)).toBeGreaterThan(0);
+    // Closing a channel is the normal end of a pairing.
+    expect(await closed(pairing.socket)).toBe(1000);
   });
 });
 
@@ -412,7 +673,7 @@ describe('MockRelay — frame size cap', () => {
   it('refuses a frame beyond the cap', async () => {
     const started = await MockRelay.start({ token: TOKEN, maxMessageBytes: 1024 });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
     host.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
     await waitUntil(
@@ -436,8 +697,8 @@ describe('MockRelay — rate limit', () => {
     const started = await MockRelay.start({ token: TOKEN, rateLimit: 1 });
     relay = started;
     const headers = { Authorization: `Bearer ${TOKEN}` };
-    await connect(started.hostUrl, headers);
-    await expect(connect(started.hostUrl, headers)).rejects.toThrow();
+    await connect(started.hostUrl('machine-1'), headers);
+    await expect(connect(started.hostUrl('machine-1'), headers)).rejects.toThrow();
     expect(started.stats.hostsRefused).toBe(1);
   });
 });
@@ -447,7 +708,7 @@ describe('MockRelay — the rules a relay has to enforce', () => {
   it('refuses a frame whose ciphertext is over the cap', async () => {
     const started = await MockRelay.start({ token: TOKEN, maxMessageBytes: 1024 });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
     host.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
     await waitUntil(
@@ -469,9 +730,9 @@ describe('MockRelay — the rules a relay has to enforce', () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
 
-    const hostA = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostA = await connectHost(started);
     hostA.send({ op: 'open', machine: 'machine-1', room: 'shared-room' });
-    const hostB = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostB = await connectHost(started, 'machine-2');
     hostB.send({ op: 'open', machine: 'machine-2', room: 'shared-room' });
 
     await waitUntil(
@@ -492,9 +753,9 @@ describe('MockRelay — the rules a relay has to enforce', () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
 
-    const hostA = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostA = await connectHost(started);
     hostA.send({ op: 'open', machine: 'machine-1', room: 'room-a' });
-    const hostB = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostB = await connectHost(started, 'machine-2');
     hostB.send({ op: 'open', machine: 'machine-2', room: 'room-b' });
     await waitUntil(
       () => started.hasRoom('machine-1', 'room-a') && started.hasRoom('machine-2', 'room-b'),
@@ -510,7 +771,7 @@ describe('MockRelay — the rules a relay has to enforce', () => {
   it('replaces a device that reconnects, and keeps the replacement working', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
     host.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
     await waitUntil(
@@ -539,7 +800,7 @@ describe('MockRelay — the rules a relay has to enforce', () => {
   it('closes the pairing sessions when the host goes away', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
     host.send({ op: 'pairOpen', machine: 'machine-1', pairId: 'pair-1' });
     await waitUntil(
@@ -552,13 +813,14 @@ describe('MockRelay — the rules a relay has to enforce', () => {
     // more, so it is closed.
     const pairingClosed = closedClient(pairing);
     host.close();
-    expect(await pairingClosed).toBeGreaterThan(0);
+    // The code it scanned is gone with the window: it needs a new one.
+    expect(await pairingClosed).toBe(RELAY_CLOSE_UNKNOWN_PAIRING);
   });
 
   it('drops a device from the allow-list, and closes its connection', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
     host.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
     await waitUntil(
@@ -571,7 +833,8 @@ describe('MockRelay — the rules a relay has to enforce', () => {
     // The host drops it from the list.
     const deviceClosed = closedClient(device);
     host.send({ op: 'devices', machine: 'machine-1', devices: [] });
-    expect(await deviceClosed).toBeGreaterThan(0);
+    // It is told why — the code it would be refused with if it connected now.
+    expect(await deviceClosed).toBe(RELAY_CLOSE_NOT_PAIRED);
     expect(started.connectedDevices('machine-1')).not.toContain('device-1');
   });
 });
@@ -581,7 +844,7 @@ describe('MockRelay — pairing channels', () => {
   it('replaces a pairing session that reconnects, and keeps the replacement working', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
     host.send({ op: 'pairOpen', machine: 'machine-1', pairId: 'pair-1' });
     await waitUntil(
@@ -616,10 +879,10 @@ describe('MockRelay — pairing channels', () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
 
-    const hostA = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostA = await connectHost(started);
     hostA.send({ op: 'open', machine: 'machine-1', room: 'room-a' });
     hostA.send({ op: 'pairOpen', machine: 'machine-1', pairId: 'pair-a' });
-    const hostB = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostB = await connectHost(started);
     hostB.send({ op: 'open', machine: 'machine-1', room: 'room-b' });
     hostB.send({ op: 'pairOpen', machine: 'machine-1', pairId: 'pair-b' });
     await waitUntil(
@@ -649,10 +912,10 @@ describe('MockRelay — pairing channels', () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
 
-    const hostA = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostA = await connectHost(started);
     hostA.send({ op: 'open', machine: 'machine-1', room: 'room-a' });
     hostA.send({ op: 'pairOpen', machine: 'machine-1', pairId: 'pair-a' });
-    const hostB = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostB = await connectHost(started);
     hostB.send({ op: 'open', machine: 'machine-1', room: 'room-b' });
     await waitUntil(
       () => started.hasPair('machine-1', 'pair-a'),
@@ -671,7 +934,7 @@ describe('MockRelay — pairing channels', () => {
   it('refuses to open more rooms than the limit allows', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
 
     for (let i = 0; i < RELAY_MAX_ROOMS; i++) {
       host.send({ op: 'open', machine: 'machine-1', room: `room-${i}` });
@@ -696,9 +959,9 @@ describe('MockRelay — pairing channels', () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
 
-    const hostA = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostA = await connectHost(started);
     hostA.send({ op: 'open', machine: 'machine-1', room: 'room-a' });
-    const hostB = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostB = await connectHost(started);
     hostB.send({ op: 'open', machine: 'machine-1', room: 'room-b' });
     hostA.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
     await waitUntil(
@@ -723,7 +986,7 @@ describe('MockRelay — a device that is no longer allowed', () => {
   it('drops the frames of a device that was replaced', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
     host.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
     await waitUntil(
@@ -751,7 +1014,7 @@ describe('MockRelay — a device that is no longer allowed', () => {
   it('drops the frames of a device that was removed from the allow-list', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
     host.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
     await waitUntil(
@@ -782,9 +1045,9 @@ describe('MockRelay — a device that is no longer allowed', () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
 
-    const hostA = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostA = await connectHost(started);
     hostA.send({ op: 'open', machine: 'machine-1', room: 'room-a' });
-    const hostB = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const hostB = await connectHost(started);
     hostB.send({ op: 'open', machine: 'machine-1', room: 'room-b' });
     hostB.send({ op: 'pairOpen', machine: 'machine-1', pairId: 'pair-b' });
     await waitUntil(
@@ -816,7 +1079,7 @@ describe('MockRelay — the limits and the notices', () => {
   it('refuses to open more pairing channels than the limit allows', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
 
     for (let i = 0; i < RELAY_MAX_PAIRS; i++) {
@@ -844,7 +1107,7 @@ describe('MockRelay — the limits and the notices', () => {
   it('tells the device that a room its window closed is gone', async () => {
     const started = await MockRelay.start({ token: TOKEN });
     relay = started;
-    const host = await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    const host = await connectHost(started);
     host.send({ op: 'open', machine: 'machine-1', room: 'room-1' });
     host.send({ op: 'devices', machine: 'machine-1', devices: ['device-1'] });
     await waitUntil(
@@ -867,11 +1130,11 @@ describe('MockRelay — the limits and the notices', () => {
     relay = started;
 
     // The first two hosts are accepted.
-    await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
-    await connect(started.hostUrl, { Authorization: `Bearer ${TOKEN}` });
+    await connectHost(started);
+    await connectHost(started);
     // The third is over the limit — including one with a wrong token, which
     // is exactly what the limit is for.
-    await expect(connect(started.hostUrl, { Authorization: 'Bearer wrong' })).rejects.toThrow();
+    await expect(connect(started.hostUrl('machine-1'), { Authorization: 'Bearer wrong' })).rejects.toThrow();
     // And a device connection counts too.
     await expect(
       connect(started.deviceUrl('machine-1', 'device-1')),
