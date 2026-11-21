@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deploys it — so the contract is kept in step by hand, and this is the
   guard on that. The check is what showed that the relay's list of the ops a
   host may send was missing `pairFrame`, an op the host does send.
+- The contract now says what the relay sends to a **pairing session**:
+  `RELAY_TO_PAIR_OPS`. The host's answer on the pairing channel — the device
+  id and the device key — travels back to the phone as a `pairFrame`, and no
+  list said so.
 
 ### Fixed
 

@@ -234,6 +234,15 @@ export const RELAY_TO_HOST_OPS: readonly RelayOp[] = [
 /** The ops the relay sends to a device. */
 export const RELAY_TO_DEVICE_OPS: readonly RelayOp[] = ['frame', 'rooms'];
 
+/**
+ * The ops the relay sends to a pairing session.
+ *
+ * A pairing session is the phone, while it pairs. The host's answer on the
+ * pairing channel — the device id and the device key — travels back to the
+ * phone as a `pairFrame`, and this list is where that is said.
+ */
+export const RELAY_TO_PAIR_OPS: readonly RelayOp[] = ['pairFrame'];
+
 // ─── Parsing ─────────────────────────────────────────────────────────────────
 
 /** The outcome of parsing an envelope. */
@@ -392,6 +401,13 @@ export function byteLengthOfText(text: string): number {
  * only on the ciphertext inside it.
  */
 export function decodeRelayEnvelope(text: string): RelayParseResult {
+  // The cheap bound comes first: the UTF-8 length is never smaller than the
+  // number of UTF-16 code units, so a text that is already too long cannot
+  // be small enough. An oversized message must not cost an encoding — let
+  // alone a parse.
+  if (text.length > RELAY_MAX_MESSAGE_BYTES) {
+    return { ok: false, reason: 'the message is beyond the size limit' };
+  }
   if (byteLengthOfText(text) > RELAY_MAX_MESSAGE_BYTES) {
     return { ok: false, reason: 'the message is beyond the size limit' };
   }
