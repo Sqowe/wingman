@@ -58,6 +58,30 @@ import {
 } from './remote-crypto';
 import type { RemoteHandshakeInit, RemoteHandshakeMessage } from './remote-messages';
 
+// ─── Telling the open start from a sealed frame ──────────────────────────────
+
+/** The first byte of an open handshake message: `{`, as its JSON begins. */
+const OPEN_HANDSHAKE_FIRST_BYTE = 0x7b;
+
+/**
+ * Whether the bytes carried in a frame's `ct` are an open handshake message
+ * rather than a sealed frame.
+ *
+ * The first two messages of a connection travel in the clear, as UTF-8 JSON;
+ * everything after is a sealed frame, which starts with its 4-byte direction
+ * tag — and every direction tag is small, so its first byte is 0x00. So the
+ * first byte tells them apart: `{` is an open message, 0x00 a sealed frame.
+ *
+ * That is what lets a host take an open `{v, device, nD}` from a device it
+ * already has a session with — a phone starting again after the room went
+ * offline and came back, or after its page reloaded — and start a new
+ * session rather than fail to decrypt it. The same holds on a pairing
+ * channel. See `docs/design/remote-control.md` §5.3.
+ */
+export function isOpenHandshakeFrame(bytes: Uint8Array): boolean {
+  return bytes.length > 0 && bytes[0] === OPEN_HANDSHAKE_FIRST_BYTE;
+}
+
 // ─── Nonce encoding ──────────────────────────────────────────────────────────
 
 /** Encode a handshake nonce for the wire. */

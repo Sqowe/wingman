@@ -26,6 +26,20 @@
  * The device authenticates itself in step 4 by implication: only a device
  * that holds the device key can produce a `hello` the host can decrypt.
  *
+ * ## The pairing channel has its own set
+ *
+ * A phone that is pairing has no device key yet. Its channel runs the same
+ * shape of handshake — `{v, nP}`, then `{nH}`, then
+ * `kPair = HKDF(s, salt = nP‖nH, "wingman-pair-v1")` — and then carries only
+ * {@link RemotePairMessage}s, parsed by their own parser. See
+ * `remote-pairing.ts` and `docs/design/remote-control.md` §5.2.
+ *
+ * ## Large messages travel in parts
+ *
+ * A message whose UTF-8 JSON is larger than {@link REMOTE_PART_BYTES} — the
+ * transcript, the UI bundle — is cut into {@link RemotePart}s by
+ * `remote-parts.ts` and joined again on the other side.
+ *
  * ## What is not here
  *
  * The Wingman messages themselves are not redefined — the phone is a second
@@ -35,7 +49,7 @@
  * That is what makes the phone a second window onto the same session rather
  * than a parallel implementation of it.
  *
- * See `docs/design/remote-control.md` §5.3 and §8.1.
+ * See `docs/design/remote-control.md` §5.2, §5.3, §6.2 and §8.1.
  */
 
 import { decodedLengthOf } from './remote-envelope';
@@ -43,13 +57,31 @@ import { decodedLengthOf } from './remote-envelope';
 // ─── Constants ───────────────────────────────────────────────────────────────
 
 /**
- * Maximum size of one UI bundle chunk, in bytes of *compressed* data.
+ * The largest inner message that travels whole, in bytes of its UTF-8 JSON —
+ * and the size of the slice each part carries when it does not.
  *
- * The bundle travels through the encrypted channel as base64, so the chunk
- * size is what keeps a frame inside the relay's 1 MiB limit: 512 KiB of
- * compressed data becomes ~700 KiB of base64, which still fits.
+ * A part carries its slice as base64, a third larger: 512 KiB becomes about
+ * 683 KiB, which with the part's own fields and the frame's IV and tag stays
+ * well inside the relay's 1 MiB ciphertext cap. See `remote-parts.ts` and
+ * `docs/design/remote-control.md` §6.2.
  */
-export const REMOTE_BUNDLE_CHUNK_BYTES = 512 * 1024;
+export const REMOTE_PART_BYTES = 512 * 1024;
+
+/**
+ * The largest message a receiver joins from parts, in bytes of its UTF-8
+ * JSON. A transcript or the UI bundle fits easily; anything larger is a bug
+ * or an attack, and is dropped rather than held in memory.
+ */
+export const REMOTE_MAX_JOINED_BYTES = 32 * 1024 * 1024;
+
+/** The most parts one message may have: the joined bound, in whole parts. */
+export const REMOTE_MAX_PARTS = REMOTE_MAX_JOINED_BYTES / REMOTE_PART_BYTES;
+
+/** The longest id a run of parts may have, in characters. */
+export const REMOTE_MAX_PART_ID_CHARS = 64;
+
+/** The longest name a phone may give itself when it pairs, in characters. */
+export const REMOTE_MAX_DEVICE_NAME_CHARS = 64;
 
 // ─── Cleartext handshake ─────────────────────────────────────────────────────
 
@@ -83,6 +115,34 @@ export interface RemoteHandshakeChallenge {
 
 /** Either handshake message. */
 export type RemoteHandshakeMessage = RemoteHandshakeInit | RemoteHandshakeChallenge;
+
+/**
+ * The pairing page's opening message: protocol version and its nonce.
+ *
+ * In the clear, like a device's: there is no key yet, and a nonce is no
+ * secret. It carries no device id — the phone has none until it is paired.
+ */
+export interface RemotePairInit {
+  /** Protocol version the page speaks. */
+  v: number;
+  /** The page's nonce, base64. */
+  nP: string;
+}
+
+/**
+ * The host's answer on a pairing channel: its nonce.
+ *
+ * No proof here, unlike a device's handshake: the page proves it holds the
+ * secret with its first sealed frame (`pairRequest`), and the host proves it
+ * with its sealed answer — a party without the secret cannot produce either.
+ */
+export interface RemotePairChallenge {
+  /** The host's nonce, base64. */
+  nH: string;
+}
+
+/** Either pairing handshake message. */
+export type RemotePairHandshakeMessage = RemotePairInit | RemotePairChallenge;
 
 // ─── Inner (encrypted) messages ──────────────────────────────────────────────
 
@@ -128,34 +188,61 @@ export interface RemoteHelloReply {
   uiBytes: number;
 }
 
-/** The host is about to send the UI bundle. */
-export interface RemoteBundleStart {
-  t: 'bundleStart';
-  /** SHA-256 of the bundle that follows, hex. */
+/**
+ * The UI bundle of the installed extension, gzip-compressed.
+ *
+ * One message, however large: like any message over {@link REMOTE_PART_BYTES}
+ * it travels in parts, so it needs no chunking of its own. The bundle holds
+ * no secrets, so compressing it before encrypting is safe — which is not true
+ * of transcript data, and nothing else is compressed. The phone checks
+ * `uiHash` against the uncompressed bytes before it runs them.
+ */
+export interface RemoteBundle {
+  t: 'bundle';
+  /** SHA-256 of the uncompressed bundle, hex. */
   uiHash: string;
-  /** Number of chunks to expect. */
-  chunks: number;
-}
-
-/** One chunk of the gzip-compressed UI bundle, base64. */
-export interface RemoteBundleChunk {
-  t: 'bundleChunk';
-  /** Zero-based index of this chunk. */
-  index: number;
-  /** The compressed chunk, base64. */
+  /** The gzip-compressed bundle, base64. */
   data: string;
 }
 
-/** The last chunk of the UI bundle. */
-export interface RemoteBundleEnd {
-  t: 'bundleEnd';
-  /** SHA-256 of the bundle that was sent, hex. */
-  uiHash: string;
+/**
+ * One slice of an inner message too large to travel whole.
+ *
+ * The sender serialises the message to JSON, takes its UTF-8 bytes, and cuts
+ * them into slices of at most {@link REMOTE_PART_BYTES}; each slice travels,
+ * in base64, as one part, sealed as an ordinary frame. The parts of one
+ * message are sent one after another, with nothing between them, so the
+ * receiver joins one message at a time. See `remote-parts.ts`.
+ */
+export interface RemotePart {
+  t: 'part';
+  /** Which message the part belongs to — the same on all its parts. */
+  id: string;
+  /** Zero-based index of this part. */
+  index: number;
+  /** How many parts the message has — at least two. */
+  count: number;
+  /** The slice of the message's UTF-8 JSON, base64. */
+  data: string;
 }
 
-/** The device asks for a fresh transcript and status. */
+/**
+ * The device asks for a room's transcript and status — when it opens the
+ * room, not when it merely lists it.
+ */
 export interface RemoteCatchupRequest {
   t: 'catchup';
+}
+
+/**
+ * The page went on or off screen.
+ *
+ * `hello` carries the state at connection time; this carries every change
+ * after it, so the host can skip a push while the page is being looked at.
+ */
+export interface RemoteVisibility {
+  t: 'visibility';
+  visible: boolean;
 }
 
 /** The device subscribes to push notifications. */
@@ -214,20 +301,65 @@ export interface RemoteClientPayload {
   message: unknown;
 }
 
-/** Every message that travels inside the encrypted channel. */
+/** Every message that travels inside a device's encrypted session. */
 export type RemoteInnerMessage =
   | RemoteHello
   | RemoteHelloReply
-  | RemoteBundleStart
-  | RemoteBundleChunk
-  | RemoteBundleEnd
+  | RemoteBundle
+  | RemotePart
   | RemoteCatchupRequest
+  | RemoteVisibility
   | RemotePushSubscribe
   | RemotePushUnsubscribe
   | RemoteVersionNotice
   | RemoteDeviceRevoked
   | RemoteHostPayload
   | RemoteClientPayload;
+
+// ─── Pairing messages ────────────────────────────────────────────────────────
+
+/** The page asks to be paired, under a name the user may have edited. */
+export interface RemotePairRequest {
+  t: 'pairRequest';
+  /** A short device name, shown in VS Code's approval and device list. */
+  name: string;
+}
+
+/**
+ * The host approved the pairing: the phone's identity and its key.
+ *
+ * The only message that ever carries a device key. The phone imports it as a
+ * non-extractable key straight away.
+ */
+export interface RemotePairAccepted {
+  t: 'pairAccepted';
+  /** The machine the phone is now paired with. */
+  machine: string;
+  /** The phone's device id, as the relay will know it. */
+  deviceId: string;
+  /** The 32-byte device key, base64. */
+  deviceKey: string;
+}
+
+/**
+ * The host did not pair the phone.
+ *
+ * `refused` — the user said no; `expired` — the code ran out before anyone
+ * answered. Either way the code is spent, and a new one is needed.
+ */
+export interface RemotePairRejected {
+  t: 'pairRejected';
+  reason: 'refused' | 'expired';
+}
+
+/**
+ * Every message that travels inside a pairing channel.
+ *
+ * A separate set from {@link RemoteInnerMessage}, with its own parser: a
+ * device session never accepts a pairing message, and a pairing channel
+ * never accepts anything else.
+ */
+export type RemotePairMessage = RemotePairRequest | RemotePairAccepted | RemotePairRejected;
 
 // ─── Parsing ─────────────────────────────────────────────────────────────────
 
@@ -249,10 +381,9 @@ function isShortString(value: unknown, max = 512): value is string {
 /**
  * True for a whole number within a range.
  *
- * A fractional or non-finite count is not a count: `bundleChunk` with an
- * index of 0.5 would leave the bundle half-assembled, and a protocol
- * version of Infinity would be nonsense. Every number on the wire is a
- * plain integer.
+ * A fractional or non-finite count is not a count: a `part` with an index of
+ * 0.5 would leave a message half-joined, and a protocol version of Infinity
+ * would be nonsense. Every number on the wire is a plain integer.
  */
 function isCount(value: unknown, min: number, max: number): value is number {
   return (
@@ -344,37 +475,51 @@ export function parseRemoteInnerMessage(raw: unknown): RemoteInnerParseResult {
         },
       };
 
-    case 'bundleStart':
+    case 'bundle':
       if (!isShortString(raw['uiHash'], 128)) {
-        return { ok: false, reason: 'bundleStart: invalid uiHash' };
+        return { ok: false, reason: 'bundle: invalid uiHash' };
       }
-      if (!isCount(raw['chunks'], 1, 4096)) {
-        return { ok: false, reason: 'bundleStart: invalid chunks' };
+      // Bounded by what a receiver joins at all: the bundle arrives in parts,
+      // and the whole message may not be larger than that.
+      if (!isBase64(raw['data'], REMOTE_MAX_JOINED_BYTES)) {
+        return { ok: false, reason: 'bundle: invalid data' };
       }
-      return { ok: true, message: { t, uiHash: raw['uiHash'], chunks: raw['chunks'] } };
+      return { ok: true, message: { t, uiHash: raw['uiHash'], data: raw['data'] } };
 
-    case 'bundleChunk':
-      if (!isCount(raw['index'], 0, 4095)) {
-        return { ok: false, reason: 'bundleChunk: invalid index' };
+    case 'part': {
+      if (!isShortString(raw['id'], REMOTE_MAX_PART_ID_CHARS)) {
+        return { ok: false, reason: 'part: invalid id' };
       }
-      // The chunk is base64 of the compressed bytes, and it may not be
-      // larger than the chunk size the protocol allows.
-      if (!isBase64(raw['data'], Math.ceil((REMOTE_BUNDLE_CHUNK_BYTES * 4) / 3) + 4)) {
-        return { ok: false, reason: 'bundleChunk: invalid data' };
+      // A message that fits in one part travels whole, so a part always has
+      // company; and the count is bounded by the largest message a receiver
+      // joins.
+      const count = raw['count'];
+      if (!isCount(count, 2, REMOTE_MAX_PARTS)) {
+        return { ok: false, reason: 'part: invalid count' };
       }
-      if (decodedLengthOf(raw['data']) > REMOTE_BUNDLE_CHUNK_BYTES) {
-        return { ok: false, reason: 'bundleChunk: the chunk is too large' };
+      if (!isCount(raw['index'], 0, count - 1)) {
+        return { ok: false, reason: 'part: invalid index' };
       }
-      return { ok: true, message: { t, index: raw['index'], data: raw['data'] } };
-
-    case 'bundleEnd':
-      if (!isShortString(raw['uiHash'], 128)) {
-        return { ok: false, reason: 'bundleEnd: invalid uiHash' };
+      if (!isBase64(raw['data'], Math.ceil(REMOTE_PART_BYTES / 3) * 4)) {
+        return { ok: false, reason: 'part: invalid data' };
       }
-      return { ok: true, message: { t, uiHash: raw['uiHash'] } };
+      if (decodedLengthOf(raw['data']) > REMOTE_PART_BYTES) {
+        return { ok: false, reason: 'part: the slice is too large' };
+      }
+      return {
+        ok: true,
+        message: { t, id: raw['id'], index: raw['index'], count, data: raw['data'] },
+      };
+    }
 
     case 'catchup':
       return { ok: true, message: { t } };
+
+    case 'visibility':
+      if (typeof raw['visible'] !== 'boolean') {
+        return { ok: false, reason: 'visibility: invalid visible' };
+      }
+      return { ok: true, message: { t, visible: raw['visible'] } };
 
     case 'pushSubscribe':
       if (raw['subscription'] === undefined || raw['subscription'] === null) {
@@ -468,4 +613,102 @@ export function parseRemoteHandshakeMessage(raw: unknown): RemoteHandshakeParseR
   }
 
   return { ok: false, reason: 'handshake: neither init nor challenge' };
+}
+
+/** The outcome of parsing a pairing handshake message. */
+export type RemotePairHandshakeParseResult =
+  | { ok: true; message: RemotePairHandshakeMessage }
+  | { ok: false; reason: string };
+
+/**
+ * Parse a cleartext message on a pairing channel — `{v, nP}` from the page,
+ * `{nH}` from the host.
+ *
+ * Its own parser, so that a device's handshake message is not accepted on a
+ * pairing channel nor the other way round: a message with a `device` or a
+ * `proof` field is refused here.
+ */
+export function parseRemotePairHandshakeMessage(raw: unknown): RemotePairHandshakeParseResult {
+  if (!isPlainObject(raw)) return { ok: false, reason: 'not an object' };
+  if ('device' in raw || 'proof' in raw) {
+    return { ok: false, reason: 'pair handshake: a device handshake message' };
+  }
+
+  if (typeof raw['v'] === 'number') {
+    if (!isCount(raw['v'], 1, 1000)) {
+      return { ok: false, reason: 'pair handshake: invalid version' };
+    }
+    if (!isShortString(raw['nP'], 256)) {
+      return { ok: false, reason: 'pair handshake: invalid nP' };
+    }
+    return { ok: true, message: { v: raw['v'], nP: raw['nP'] } };
+  }
+
+  if (typeof raw['nH'] === 'string') {
+    if (!isShortString(raw['nH'], 256)) {
+      return { ok: false, reason: 'pair handshake: invalid nH' };
+    }
+    return { ok: true, message: { nH: raw['nH'] } };
+  }
+
+  return { ok: false, reason: 'pair handshake: neither init nor challenge' };
+}
+
+/** The outcome of parsing a pairing message. */
+export type RemotePairParseResult =
+  | { ok: true; message: RemotePairMessage }
+  | { ok: false; reason: string };
+
+/**
+ * Parse a decrypted message on a pairing channel.
+ *
+ * Strict for the same reason as {@link parseRemoteInnerMessage}, and the
+ * device key is checked to be exactly 32 bytes: a phone must not import a
+ * short key and believe itself paired.
+ */
+export function parseRemotePairMessage(raw: unknown): RemotePairParseResult {
+  if (!isPlainObject(raw)) return { ok: false, reason: 'not an object' };
+
+  const t = raw['t'];
+  if (typeof t !== 'string') return { ok: false, reason: 'missing t' };
+
+  switch (t) {
+    case 'pairRequest': {
+      const name = raw['name'];
+      if (!isShortString(name, REMOTE_MAX_DEVICE_NAME_CHARS) || name.trim().length === 0) {
+        return { ok: false, reason: 'pairRequest: invalid name' };
+      }
+      return { ok: true, message: { t, name } };
+    }
+
+    case 'pairAccepted':
+      if (!isShortString(raw['machine'], 128)) {
+        return { ok: false, reason: 'pairAccepted: invalid machine' };
+      }
+      if (!isShortString(raw['deviceId'], 128)) {
+        return { ok: false, reason: 'pairAccepted: invalid deviceId' };
+      }
+      // 32 bytes of base64 is 44 characters, one `=` of padding.
+      if (!isBase64(raw['deviceKey'], 44) || decodedLengthOf(raw['deviceKey']) !== 32) {
+        return { ok: false, reason: 'pairAccepted: invalid deviceKey' };
+      }
+      return {
+        ok: true,
+        message: {
+          t,
+          machine: raw['machine'],
+          deviceId: raw['deviceId'],
+          deviceKey: raw['deviceKey'],
+        },
+      };
+
+    case 'pairRejected':
+      if (raw['reason'] !== 'refused' && raw['reason'] !== 'expired') {
+        return { ok: false, reason: 'pairRejected: invalid reason' };
+      }
+      return { ok: true, message: { t, reason: raw['reason'] } };
+
+    default:
+      return { ok: false, reason: `unknown t on a pairing channel: ${t}` };
+  }
 }

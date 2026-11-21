@@ -5,10 +5,15 @@
 import { describe, it, expect } from 'vitest';
 import { base64Encode } from './remote-crypto';
 import {
-  REMOTE_BUNDLE_CHUNK_BYTES,
+  REMOTE_MAX_DEVICE_NAME_CHARS,
+  REMOTE_MAX_PARTS,
+  REMOTE_PART_BYTES,
   parseRemoteHandshakeMessage,
   parseRemoteInnerMessage,
+  parseRemotePairHandshakeMessage,
+  parseRemotePairMessage,
   type RemoteInnerMessage,
+  type RemotePairMessage,
 } from './remote-messages';
 
 describe('parseRemoteInnerMessage', () => {
@@ -58,16 +63,37 @@ describe('parseRemoteInnerMessage', () => {
     expect(result.ok).toBe(true);
   });
 
-  it('accepts the bundle messages', () => {
+  it('accepts the bundle as one message, and a part of a larger one', () => {
+    expect(parseRemoteInnerMessage({ t: 'bundle', uiHash: 'abc', data: 'AAAA' }).ok).toBe(true);
     expect(
-      parseRemoteInnerMessage({ t: 'bundleStart', uiHash: 'abc', chunks: 3 }).ok,
+      parseRemoteInnerMessage({ t: 'part', id: 'm1', index: 1, count: 2, data: 'AAAA' }).ok,
     ).toBe(true);
-    expect(parseRemoteInnerMessage({ t: 'bundleChunk', index: 0, data: 'AAAA' }).ok).toBe(true);
-    expect(parseRemoteInnerMessage({ t: 'bundleEnd', uiHash: 'abc' }).ok).toBe(true);
   });
 
-  it('rejects a bundle chunk with a negative index', () => {
-    expect(parseRemoteInnerMessage({ t: 'bundleChunk', index: -1, data: 'AAAA' }).ok).toBe(false);
+  it('no longer knows the bundle chunk messages the parts replaced', () => {
+    for (const t of ['bundleStart', 'bundleChunk', 'bundleEnd']) {
+      expect(parseRemoteInnerMessage({ t, uiHash: 'abc', index: 0, chunks: 1, data: 'AAAA' }).ok).toBe(
+        false,
+      );
+    }
+  });
+
+  it('rejects a part whose index is outside its count, or a count of one', () => {
+    const part = { t: 'part', id: 'm1', data: 'AAAA' };
+    expect(parseRemoteInnerMessage({ ...part, index: -1, count: 2 }).ok).toBe(false);
+    expect(parseRemoteInnerMessage({ ...part, index: 2, count: 2 }).ok).toBe(false);
+    // A message that fits in one part travels whole.
+    expect(parseRemoteInnerMessage({ ...part, index: 0, count: 1 }).ok).toBe(false);
+    expect(parseRemoteInnerMessage({ ...part, index: 0, count: REMOTE_MAX_PARTS + 1 }).ok).toBe(
+      false,
+    );
+    expect(parseRemoteInnerMessage({ ...part, id: '', index: 0, count: 2 }).ok).toBe(false);
+  });
+
+  it('accepts a visibility change, and only a boolean one', () => {
+    expect(parseRemoteInnerMessage({ t: 'visibility', visible: false }).ok).toBe(true);
+    expect(parseRemoteInnerMessage({ t: 'visibility', visible: 'no' }).ok).toBe(false);
+    expect(parseRemoteInnerMessage({ t: 'visibility' }).ok).toBe(false);
   });
 
   it('accepts catchup, push and revocation messages', () => {
@@ -192,10 +218,10 @@ describe('message unions', () => {
     const samples: RemoteInnerMessage[] = [
       { t: 'hello', protocolVersion: 1, loaderVersion: '1', visible: false },
       { t: 'helloReply', protocolVersion: 1, room: 'r', uiVersion: '1', uiHash: 'h', uiBytes: 0 },
-      { t: 'bundleStart', uiHash: 'h', chunks: 1 },
-      { t: 'bundleChunk', index: 0, data: 'AAAA' },
-      { t: 'bundleEnd', uiHash: 'h' },
+      { t: 'bundle', uiHash: 'h', data: 'AAAA' },
+      { t: 'part', id: 'm1', index: 0, count: 2, data: 'AAAA' },
       { t: 'catchup' },
+      { t: 'visibility', visible: true },
       { t: 'pushSubscribe', subscription: {} },
       { t: 'pushUnsubscribe', endpoint: 'https://x' },
       { t: 'versionNotice', code: 'update-relay', message: 'x' },
@@ -224,11 +250,11 @@ describe('the numbers on the wire', () => {
     }
   });
 
-  it('refuses a fractional chunk index or count', () => {
-    expect(parseRemoteInnerMessage({ t: 'bundleChunk', index: 0.5, data: 'AAAA' }).ok).toBe(false);
-    expect(parseRemoteInnerMessage({ t: 'bundleChunk', index: -1, data: 'AAAA' }).ok).toBe(false);
-    expect(parseRemoteInnerMessage({ t: 'bundleStart', uiHash: 'abc', chunks: 1.5 }).ok).toBe(false);
-    expect(parseRemoteInnerMessage({ t: 'bundleStart', uiHash: 'abc', chunks: 0 }).ok).toBe(false);
+  it('refuses a fractional part index or count', () => {
+    const part = { t: 'part', id: 'm1', data: 'AAAA' };
+    expect(parseRemoteInnerMessage({ ...part, index: 0.5, count: 2 }).ok).toBe(false);
+    expect(parseRemoteInnerMessage({ ...part, index: 0, count: 2.5 }).ok).toBe(false);
+    expect(parseRemoteInnerMessage({ ...part, index: 0, count: 0 }).ok).toBe(false);
   });
 
   it('refuses a byte count that is not a whole number', () => {
@@ -244,28 +270,108 @@ describe('the numbers on the wire', () => {
     ).toBe(false);
   });
 
-  it('refuses a chunk that is not base64', () => {
-    expect(parseRemoteInnerMessage({ t: 'bundleChunk', index: 0, data: 'not base64!' }).ok).toBe(false);
+  it('refuses a part or a bundle whose data is not base64', () => {
+    expect(
+      parseRemoteInnerMessage({ t: 'part', id: 'm1', index: 0, count: 2, data: 'not base64!' }).ok,
+    ).toBe(false);
+    expect(parseRemoteInnerMessage({ t: 'bundle', uiHash: 'h', data: 'not base64!' }).ok).toBe(false);
   });
 
-  it('refuses a chunk whose encoded length is beyond the limit', () => {
-    const tooLong = 'A'.repeat(Math.ceil((REMOTE_BUNDLE_CHUNK_BYTES + 1) * 4 / 3) + 4);
-    const result = parseRemoteInnerMessage({ t: 'bundleChunk', index: 0, data: tooLong });
+  it('refuses a part whose encoded length is beyond the limit', () => {
+    const tooLong = 'A'.repeat(Math.ceil(REMOTE_PART_BYTES / 3) * 4 + 4);
+    const result = parseRemoteInnerMessage({ t: 'part', id: 'm1', index: 0, count: 2, data: tooLong });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toContain('invalid data');
   });
 
-  it('refuses a chunk whose decoded size is beyond the limit', () => {
+  it('refuses a part whose decoded size is beyond the limit', () => {
     // A *valid* base64 string that is short enough by its encoded length but
-    // decodes to more than a chunk may hold.
-    const tooBig = base64Encode(new Uint8Array(REMOTE_BUNDLE_CHUNK_BYTES + 1));
-    const result = parseRemoteInnerMessage({ t: 'bundleChunk', index: 0, data: tooBig });
+    // decodes to more than a slice may hold.
+    const tooBig = base64Encode(new Uint8Array(REMOTE_PART_BYTES + 1));
+    const result = parseRemoteInnerMessage({ t: 'part', id: 'm1', index: 0, count: 2, data: tooBig });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toContain('too large');
+  });
+
+  it('accepts a part that holds exactly a full slice', () => {
+    const full = base64Encode(new Uint8Array(REMOTE_PART_BYTES));
+    expect(parseRemoteInnerMessage({ t: 'part', id: 'm1', index: 0, count: 2, data: full }).ok).toBe(
+      true,
+    );
   });
 
   it('refuses a handshake with a version that is not a whole number', () => {
     expect(parseRemoteHandshakeMessage({ v: 1.5, device: 'd1', nD: 'AAAA' }).ok).toBe(false);
     expect(parseRemoteHandshakeMessage({ v: 0, device: 'd1', nD: 'AAAA' }).ok).toBe(false);
+  });
+});
+
+describe('parseRemotePairHandshakeMessage', () => {
+  it('accepts the page init and the host challenge', () => {
+    expect(parseRemotePairHandshakeMessage({ v: 1, nP: 'AAAA' })).toEqual({
+      ok: true,
+      message: { v: 1, nP: 'AAAA' },
+    });
+    expect(parseRemotePairHandshakeMessage({ nH: 'AAAA' })).toEqual({
+      ok: true,
+      message: { nH: 'AAAA' },
+    });
+  });
+
+  it("refuses a device's handshake message on a pairing channel", () => {
+    expect(parseRemotePairHandshakeMessage({ v: 1, device: 'd1', nD: 'AAAA' }).ok).toBe(false);
+    expect(parseRemotePairHandshakeMessage({ nH: 'AAAA', proof: 'BBBB' }).ok).toBe(false);
+  });
+
+  it('refuses a malformed one', () => {
+    expect(parseRemotePairHandshakeMessage({ v: 1 }).ok).toBe(false);
+    expect(parseRemotePairHandshakeMessage({ v: 0.5, nP: 'AAAA' }).ok).toBe(false);
+    expect(parseRemotePairHandshakeMessage({}).ok).toBe(false);
+    expect(parseRemotePairHandshakeMessage('x').ok).toBe(false);
+  });
+});
+
+describe('parseRemotePairMessage', () => {
+  const key = base64Encode(new Uint8Array(32).fill(7));
+
+  it('accepts the three pairing messages', () => {
+    const samples: RemotePairMessage[] = [
+      { t: 'pairRequest', name: 'iPhone Safari' },
+      { t: 'pairAccepted', machine: 'm1', deviceId: 'd1', deviceKey: key },
+      { t: 'pairRejected', reason: 'refused' },
+      { t: 'pairRejected', reason: 'expired' },
+    ];
+    for (const sample of samples) {
+      expect(parseRemotePairMessage(sample)).toEqual({ ok: true, message: sample });
+    }
+  });
+
+  it('refuses a name that is empty, blank or too long', () => {
+    expect(parseRemotePairMessage({ t: 'pairRequest', name: '' }).ok).toBe(false);
+    expect(parseRemotePairMessage({ t: 'pairRequest', name: '   ' }).ok).toBe(false);
+    expect(
+      parseRemotePairMessage({ t: 'pairRequest', name: 'x'.repeat(REMOTE_MAX_DEVICE_NAME_CHARS + 1) })
+        .ok,
+    ).toBe(false);
+  });
+
+  it('refuses a device key that is not exactly 32 bytes', () => {
+    for (const length of [0, 16, 31, 33]) {
+      const deviceKey = base64Encode(new Uint8Array(length));
+      expect(
+        parseRemotePairMessage({ t: 'pairAccepted', machine: 'm1', deviceId: 'd1', deviceKey }).ok,
+      ).toBe(false);
+    }
+  });
+
+  it('refuses an unknown reason', () => {
+    expect(parseRemotePairMessage({ t: 'pairRejected', reason: 'busy' }).ok).toBe(false);
+  });
+
+  it('keeps the two channels apart', () => {
+    // A device session never accepts a pairing message, and a pairing
+    // channel never accepts anything else.
+    expect(parseRemoteInnerMessage({ t: 'pairRequest', name: 'x' }).ok).toBe(false);
+    expect(parseRemotePairMessage({ t: 'hello', protocolVersion: 1, loaderVersion: '1', visible: true }).ok).toBe(false);
   });
 });

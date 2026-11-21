@@ -408,6 +408,31 @@ export function base64Decode(text: string): Uint8Array {
   return out;
 }
 
+/**
+ * Base64url-encode bytes, without padding (RFC 4648 §5).
+ *
+ * For values that travel in a URL — the pairing secret in the link's
+ * fragment, the pairing id in a query — where `+`, `/` and `=` would need
+ * escaping.
+ */
+export function base64UrlEncode(bytes: Uint8Array): string {
+  return base64Encode(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Decode an unpadded base64url string.
+ *
+ * As strict as {@link base64Decode}: a character outside the URL alphabet,
+ * padding, or a length no byte count produces is rejected.
+ */
+export function base64UrlDecode(text: string): Uint8Array {
+  if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) {
+    throw new RemoteCryptoError('malformed-frame', 'not an unpadded base64url string');
+  }
+  const standard = text.replace(/-/g, '+').replace(/_/g, '/');
+  return base64Decode(standard + '='.repeat((4 - (standard.length % 4)) % 4));
+}
+
 // ─── Randomness ──────────────────────────────────────────────────────────────
 
 /**
@@ -596,15 +621,24 @@ export async function deriveSessionKey(
 }
 
 /**
- * Derive the pairing channel key from the pairing secret.
+ * Derive the pairing channel key: `HKDF(s, salt = nP‖nH, "wingman-pair-v1")`.
+ *
+ * The nonces from both sides are what make the key unique to one pairing
+ * connection. A key derived from the secret alone would be the same on every
+ * connection that uses the code — and the frame counter starts at 0 on each,
+ * so a page that reconnected and sent its request again would seal under the
+ * same key with the same IV. In AES-GCM that exposes both plaintexts and
+ * allows forgery. With fresh nonces, a reconnect is a fresh key.
  *
  * Both ends hold the secret as raw bytes during pairing (the phone has it in
  * the URL fragment, the host in memory), so the hand-rolled path is used on
- * both sides here.
+ * both sides here. See `docs/design/remote-control.md` §5.2.
  */
 export async function derivePairKey(
   crypto: RemoteCrypto,
   secret: Uint8Array,
+  pageNonce: Uint8Array,
+  hostNonce: Uint8Array,
 ): Promise<RemoteCryptoKey> {
   if (secret.length !== REMOTE_PAIR_SECRET_BYTES) {
     throw new RemoteCryptoError(
@@ -612,8 +646,23 @@ export async function derivePairKey(
       `a pairing secret is ${REMOTE_PAIR_SECRET_BYTES} bytes, got ${secret.length}`,
     );
   }
-  const raw = await hkdfSha256(crypto, secret, undefined, pairKeyInfo(), REMOTE_SESSION_KEY_BITS / 8);
+  // The same salt layout and length check as a session: the opener's nonce,
+  // then the host's.
+  const salt = sessionKeySalt(pageNonce, hostNonce);
+  const raw = await hkdfSha256(crypto, secret, salt, pairKeyInfo(), REMOTE_SESSION_KEY_BITS / 8);
   return importAesKey(crypto, raw);
+}
+
+/**
+ * The additional authenticated data for a pairing frame: the pairing id,
+ * length-prefixed.
+ *
+ * There is no room or device yet while a phone pairs; the pairing id is what
+ * binds a frame to its channel.
+ */
+export function pairAad(pairId: string): Uint8Array {
+  const bytes = utf8(pairId);
+  return concatBytes(u32be(bytes.length), bytes);
 }
 
 // ─── Frames ──────────────────────────────────────────────────────────────────
@@ -745,6 +794,11 @@ export async function openFrame(
 }
 
 // ─── Digests ──────────────────────────────────────────────────────────────────
+
+/** SHA-256 digest of bytes. */
+export async function sha256(crypto: RemoteCrypto, data: Uint8Array): Promise<Uint8Array> {
+  return toBytes(await crypto.subtle.digest({ name: 'SHA-256' }, data));
+}
 
 /** SHA-256 digest of bytes, hex-encoded. */
 export async function sha256Hex(crypto: RemoteCrypto, data: Uint8Array): Promise<string> {

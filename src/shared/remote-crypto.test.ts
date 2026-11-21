@@ -17,21 +17,26 @@ import {
   RemoteCryptoError,
   base64Decode,
   base64Encode,
+  base64UrlDecode,
+  base64UrlEncode,
   concatBytes,
   deriveSessionKey,
   frameAad,
+  fromUtf8,
   frameCounter,
   frameDirection,
   hkdfSha256,
   hkdfSha256FromKey,
   importAesKey,
   openFrame,
+  pairAad,
   randomBytes,
   readU32be,
   readU64be,
   sealFrame,
   sessionKeyInfo,
   sessionKeySalt,
+  sha256,
   sha256Hex,
   u32be,
   u64be,
@@ -425,11 +430,22 @@ describe('the key sizes the protocol requires', () => {
   });
 
   it('refuses a pairing secret that is not 32 bytes', async () => {
+    const nonce = new Uint8Array(16);
     for (const length of [0, 16, 31, 33]) {
-      await expect(derivePairKey(crypto, new Uint8Array(length))).rejects.toMatchObject({
-        code: 'bad-key-material',
-      });
+      await expect(
+        derivePairKey(crypto, new Uint8Array(length), nonce, nonce),
+      ).rejects.toMatchObject({ code: 'bad-key-material' });
     }
+  });
+
+  it('refuses pairing nonces of the wrong size', async () => {
+    const secret = new Uint8Array(32).fill(1);
+    await expect(
+      derivePairKey(crypto, secret, new Uint8Array(15), new Uint8Array(16)),
+    ).rejects.toMatchObject({ code: 'bad-key-material' });
+    await expect(
+      derivePairKey(crypto, secret, new Uint8Array(16), new Uint8Array(17)),
+    ).rejects.toMatchObject({ code: 'bad-key-material' });
   });
 
   it('refuses key material that is not 32 bytes for AES-256', async () => {
@@ -476,5 +492,81 @@ describe('the frame counter', () => {
       utf8('x'),
     );
     expect(frameCounter(sealed)).toBe(Number.MAX_SAFE_INTEGER);
+  });
+});
+
+describe('base64url', () => {
+  it('round-trips without padding or URL-unsafe characters', () => {
+    for (const length of [0, 1, 2, 3, 16, 31, 32, 33]) {
+      const bytes = randomBytes(crypto, length);
+      const encoded = base64UrlEncode(bytes);
+      expect(encoded).toMatch(/^[A-Za-z0-9_-]*$/);
+      expect(base64UrlDecode(encoded)).toEqual(bytes);
+    }
+  });
+
+  it('uses - and _ where base64 uses + and /', () => {
+    expect(base64UrlEncode(new Uint8Array([0xfb, 0xff]))).toBe('-_8');
+  });
+
+  it('refuses padding, the standard alphabet and an impossible length', () => {
+    for (const text of ['AA==', 'A+B/', 'AAAAA', 'AA AA']) {
+      expect(() => base64UrlDecode(text)).toThrow(RemoteCryptoError);
+    }
+  });
+});
+
+describe('the pairing key', () => {
+  const secret = new Uint8Array(32).fill(9);
+  const aad = pairAad('pairing-id');
+
+  it('is the same on both ends for the same nonces', async () => {
+    const pageNonce = randomBytes(crypto, 16);
+    const hostNonce = randomBytes(crypto, 16);
+    const pageKey = await derivePairKey(crypto, secret, pageNonce, hostNonce);
+    const hostKey = await derivePairKey(crypto, secret, pageNonce, hostNonce);
+    const sealed = await sealFrame(crypto, pageKey, 0, DIRECTION_DEVICE_TO_HOST, aad, utf8('hi'));
+    expect(
+      fromUtf8(await openFrame(crypto, hostKey, 0, DIRECTION_DEVICE_TO_HOST, aad, sealed)),
+    ).toBe('hi');
+  });
+
+  it('is a fresh key on every connection, so a resent frame never reuses an IV under one key', async () => {
+    // The page reconnects with the same code and sends its request again,
+    // with counter 0. With fresh nonces it is under a different key: the
+    // same plaintext seals to a different ciphertext, and the first
+    // connection's key cannot open it.
+    const hostNonce = randomBytes(crypto, 16);
+    const first = await derivePairKey(crypto, secret, randomBytes(crypto, 16), hostNonce);
+    const second = await derivePairKey(crypto, secret, randomBytes(crypto, 16), hostNonce);
+    const a = await sealFrame(crypto, first, 0, DIRECTION_DEVICE_TO_HOST, aad, utf8('same'));
+    const b = await sealFrame(crypto, second, 0, DIRECTION_DEVICE_TO_HOST, aad, utf8('same'));
+    expect(base64Encode(a)).not.toBe(base64Encode(b));
+    await expect(
+      openFrame(crypto, first, 0, DIRECTION_DEVICE_TO_HOST, aad, b),
+    ).rejects.toMatchObject({ code: 'auth-failed' });
+  });
+
+  it('binds a frame to its pairing channel', async () => {
+    const nonce = randomBytes(crypto, 16);
+    const key = await derivePairKey(crypto, secret, nonce, nonce);
+    const sealed = await sealFrame(crypto, key, 0, DIRECTION_HOST_TO_DEVICE, aad, utf8('x'));
+    await expect(
+      openFrame(crypto, key, 0, DIRECTION_HOST_TO_DEVICE, pairAad('another-id'), sealed),
+    ).rejects.toMatchObject({ code: 'auth-failed' });
+  });
+
+  it('prefixes the pairing id with its length in the additional data', () => {
+    expect(pairAad('ab')).toEqual(new Uint8Array([0, 0, 0, 2, 0x61, 0x62]));
+  });
+});
+
+describe('sha256', () => {
+  it('returns the digest bytes that sha256Hex spells out', async () => {
+    const bytes = await sha256(crypto, utf8('abc'));
+    expect(bytes).toHaveLength(32);
+    expect([...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')).toBe(
+      await sha256Hex(crypto, utf8('abc')),
+    );
   });
 });
