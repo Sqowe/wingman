@@ -1,0 +1,33 @@
+/**
+ * Reading the Remote Control settings from VS Code.
+ *
+ * The normalisation lives in `settings.ts`, which is pure — no
+ * extension-host import — so that the policy can be tested without the VS
+ * Code runtime, and so that the modules which only need the policy do not
+ * drag the extension host in with them.
+ */
+
+import * as vscode from 'vscode';
+import { normalizeRelayUrl, REMOTE_CONFIG_SECTION, type RemoteSettings } from './settings';
+
+/**
+ * Read the Remote Control settings.
+ *
+ * The master switch and the auto-start are read as plain booleans: a value
+ * that is not a boolean is not a boolean. The relay URL goes through its
+ * normaliser, which refuses an address that is unusable — or one that would
+ * carry the relay's token in the clear.
+ *
+ * Two settings of the feature are **not** read here: `notifyOnFinish` (the
+ * push stage) and `toolOutputLimit` (the fan-out stage). They are declared
+ * in the stage that implements them, so that no setting in the settings UI
+ * promises something that does not happen yet.
+ */
+export function readRemoteSettings(): RemoteSettings {
+  const config = vscode.workspace.getConfiguration(REMOTE_CONFIG_SECTION);
+  return {
+    enabled: config.get<boolean>('enabled', false) === true,
+    relayUrl: normalizeRelayUrl(config.get<string>('relayUrl', '')),
+    autoStart: config.get<boolean>('autoStart', false) === true,
+  };
+}

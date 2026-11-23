@@ -147,6 +147,19 @@ export interface MockRelayStats {
   framesTooLarge: number;
 }
 
+/** One host op the relay received — what the host actually said. */
+export interface HostOpRecord {
+  op: RelayEnvelope['op'];
+  /** The machine the op named, when it named one. */
+  machine?: string;
+  /** The room the op named, when it named one. */
+  room?: string;
+  /** The device the op named, when it named one. */
+  device?: string;
+  /** The device list of a `devices` op. */
+  devices?: string[];
+}
+
 /** One connected device. */
 interface DeviceConnection {
   socket: WebSocket;
@@ -209,6 +222,15 @@ export class MockRelay {
     framesMalformed: 0,
     framesTooLarge: 0,
   };
+  /**
+   * Every host op the relay received, in order.
+   *
+   * Observation only — it changes nothing about how the relay behaves. It
+   * lets the extension's tests assert what the host actually sent (that
+   * `open` comes before `devices`, that the room id survives a reconnect)
+   * without reaching into the relay's internals.
+   */
+  private readonly _hostOps: HostOpRecord[] = [];
   private _port = 0;
 
   private constructor(server: WebSocketServer, options: Required<MockRelayOptions>) {
@@ -264,6 +286,17 @@ export class MockRelay {
   }
 
   /**
+   * The relay's address as a user would enter it in the settings.
+   *
+   * The extension takes an `http:`/`https:` address and derives the WebSocket
+   * URL from it, so a test that drives the whole session needs this form —
+   * the plain `ws:` one is for a test that speaks the envelope directly.
+   */
+  public get httpBaseUrl(): string {
+    return `http://127.0.0.1:${this._port}`;
+  }
+
+  /**
    * The URL a host connects to.
    *
    * It carries the machine, as the extension's always does: the Cloudflare
@@ -287,6 +320,11 @@ export class MockRelay {
   /** Counters, for assertions. */
   public get stats(): Readonly<MockRelayStats> {
     return { ...this._stats };
+  }
+
+  /** Every host op the relay received, in order. */
+  public get hostOps(): readonly HostOpRecord[] {
+    return this._hostOps;
   }
 
   /** The rooms currently open for a machine. */
@@ -578,6 +616,7 @@ export class MockRelay {
     }
     const envelope = parsed.envelope;
     const bound = this._hostMachines.get(socket);
+    this._hostOps.push(recordOf(envelope));
 
     switch (envelope.op) {
       case 'open': {
@@ -998,6 +1037,44 @@ export class MockRelay {
     entry.count += 1;
     return entry.count <= limit;
   }
+}
+
+/**
+ * What a host op said, for the record.
+ *
+ * The ciphertext is deliberately left out: the record exists to say **what**
+ * the host did, and keeping the payload out of it keeps a test's memory
+ * profile the same as the real relay's — the real relay stores nothing.
+ */
+function recordOf(envelope: RelayEnvelope): HostOpRecord {
+  const record: HostOpRecord = { op: envelope.op };
+  switch (envelope.op) {
+    case 'open':
+      record.machine = envelope.machine;
+      record.room = envelope.room;
+      break;
+    case 'devices':
+      record.machine = envelope.machine;
+      record.devices = [...envelope.devices];
+      break;
+    case 'close':
+      record.room = envelope.room;
+      break;
+    case 'frame':
+      record.room = envelope.room;
+      record.device = envelope.device;
+      break;
+    case 'pairOpen':
+      record.machine = envelope.machine;
+      break;
+    case 'pairClose':
+      break;
+    case 'pairFrame':
+      break;
+    default:
+      break;
+  }
+  return record;
 }
 
 /**

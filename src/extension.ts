@@ -19,6 +19,9 @@ import { registerCommands } from './commands/index';
 import { reloadAgent } from './commands/reload';
 import { registerSessions } from './sessions';
 import { promptForTrust, registerTrustCommands } from './trust/trust-commands';
+import { RemoteManager } from './remote/remote-manager';
+import { readRemoteSettings } from './remote/settings-host';
+import { setRemoteRelayToken, startRemoteControl, stopRemoteControl } from './commands/remote';
 import type { DialogStyle } from './ui-protocol/bridge';
 import type { PiStatus } from './shared/messages';
 
@@ -229,6 +232,18 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
+  // ── Remote Control ─────────────────────────────────────────────────────────
+  // The manager owns this window's connection: the machine id, the relay
+  // token and the session itself. With `sqoweWingman.remote.enabled` off it
+  // does nothing at all — no connection to any relay, no remote command, and
+  // no status-bar item.
+  const remoteManager = new RemoteManager({
+    storageDir: context.globalStorageUri.fsPath,
+    secrets: context.secrets,
+    log: (line) => controller.outputChannel.appendLine(line),
+  });
+  context.subscriptions.push(remoteManager);
+
   // ── Diff service ──────────────────────────────────────────────────────────
   const diffService = new DiffService();
   context.subscriptions.push(
@@ -263,6 +278,16 @@ export function activate(context: vscode.ExtensionContext): void {
   controller.setDialogStyle(readDialogStyle());
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
+      if (
+        e.affectsConfiguration('sqoweWingman.remote.enabled') ||
+        e.affectsConfiguration('sqoweWingman.remote.relayUrl') ||
+        e.affectsConfiguration('sqoweWingman.remote.autoStart')
+      ) {
+        // Turning the master switch off stops Remote Control in every open
+        // window at once — each window watches the setting itself, and
+        // closing its own connection is its own business.
+        void remoteManager.applySettings(readRemoteSettings());
+      }
       if (e.affectsConfiguration('sqoweWingman.showViewDiffButton')) {
         provider.postChatConfig(readShowViewDiffButton());
       }
@@ -333,6 +358,25 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // ── Commands (Phase 5) ────────────────────────────────────────────────────
   registerCommands(context, controller);
+
+  // ── Remote Control commands ───────────────────────────────────────────────
+  // Hidden from the Command Palette while the master switch is off — the
+  // `when` clause on each of them in package.json.
+  context.subscriptions.push(
+    vscode.commands.registerCommand('sqoweWingman.remoteStart', () =>
+      startRemoteControl(remoteManager),
+    ),
+    vscode.commands.registerCommand('sqoweWingman.remoteStop', () =>
+      stopRemoteControl(remoteManager),
+    ),
+    vscode.commands.registerCommand('sqoweWingman.remoteSetToken', () =>
+      setRemoteRelayToken(remoteManager),
+    ),
+  );
+
+  // With the auto-start on, Remote Control begins in this window; with it
+  // off, this does nothing.
+  void remoteManager.applySettings(readRemoteSettings());
 
   // ── Sessions view (Phase 7) ───────────────────────────────────────────────
   registerSessions(context, controller);

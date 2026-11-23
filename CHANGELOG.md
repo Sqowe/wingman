@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Remote Control, stage 3a: the host's connection
+
+The first step of **Remote Control** — continuing the session that is open in
+VS Code from a phone or another browser, through a relay the user runs
+themselves. The feature is off by default and does nothing until it is
+switched on.
+
+- **The master switch** `sqoweWingman.remote.enabled` (off by default,
+  application-scoped). With it off there is no connection to any relay, no
+  remote command in the Command Palette, and no status-bar item. Turning it
+  off stops Remote Control in every open window at once. The switch is checked
+  in the code as well — a hidden command is still reachable through
+  `executeCommand` and a keybinding — so Remote Control cannot be started
+  while the feature is off.
+- **The relay's address** `sqoweWingman.remote.relayUrl` — which must be an
+  `https://` address: the host presents the relay's token with every
+  connection, and a token that travels in the clear can be read and then used
+  to open rooms on the user's relay. A plain `http://` address is accepted
+  only for a relay running on this computer. Its token
+  (`sqoweWingman.remote.relayToken`, kept in the secret storage) and the
+  auto-start `sqoweWingman.remote.autoStart` complete the set.
+- **Three commands**: *Start Remote Control*, *Stop Remote Control* and *Set
+  Remote Relay Token*. They are hidden from the Command Palette while the
+  master switch is off.
+- **The connection itself**: the host opens a room at the relay, announces
+  the device list on every connection, reconnects with an exponential backoff
+  after a network change or a sleep — **keeping its room id**, so the phone
+  sees the room go offline and come back rather than a new window — and
+  reads the relay's revision from the greeting. A relay that is older than
+  the contract this extension speaks is reported plainly ("update your
+  relay"), and a refused token is reported as such; neither is retried for
+  ever, and both can be started again once the cause is corrected.
+- **A heartbeat, so a broken connection is noticed.** The host pings the
+  relay and gives up on a connection that does not answer: a half-open
+  connection — a dropped route, a relay that died without closing — produces
+  neither an error nor a close event, and without the ping the window would
+  believe it was online while the phone had already lost it. The reconnect
+  keeps the room id, as always.
+- **A replaced token takes effect at once.** The token is kept in the secret
+  storage, and setting it replaces the running session — a session captures
+  the token when it is created, so a rotated token would otherwise only reach
+  the relay at the next reconnect. This is also what makes the recovery from
+  a refused token work: the user corrects the token, and the window connects
+  again without a second command.
+- **A status-bar item** that says whether the connection is connecting,
+  online, or in trouble — and is hidden while Remote Control is off.
+- **The machine id lives in a file** under the extension's global storage,
+  created with an exclusive link, so that two windows starting for the first
+  time at the same moment end up with the same machine — and not with two
+  machines, which would leave a phone paired with one of them unknown to the
+  other.
+
+The relay, the pairing, the phone's page, the question cards on both
+surfaces and the push notifications come in the following stages.
+
 ### Changed
 
 - The envelope's copy of the relay's contract is in step again. The relay's

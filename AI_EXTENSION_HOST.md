@@ -111,6 +111,37 @@ sits; this file is the coding contract. RPC protocol rules live in [AI_PI_RPC.md
   the "before" is reconstructed by inverting the patch (`invertPatch`). There is no apply step.
 - Don't re-implement diff rendering in the host — VS Code owns it.
 
+## Remote Control (`src/remote/**`)
+
+The host's side of **Remote Control** — continuing the session that is open in VS Code from a phone
+or another browser, through a relay the user runs themselves. The design is
+[docs/design/remote-control.md](../docs/design/remote-control.md); the wire contract with the relay
+is described in full in the **relay repository's** `docs/protocol.md`, and `src/shared/remote-envelope.ts`
+is a copy of it, kept in step by hand (the two repositories cannot import each other).
+
+- **The modules.** `relay-client.ts` speaks the outer envelope over one socket and reports what
+  happened; `remote-session.ts` owns the room, the backoff and the policy — which failures are
+  retried and which are not; `remote-manager.ts` owns the window's session, the token and the
+  status-bar item; `machine-id.ts` owns the id every window of a profile shares; `settings.ts`
+  owns the reading and the normalisation of the `sqoweWingman.remote.*` settings. A module does one
+  thing, and the *policy* lives above the *transport*.
+- **The master switch is off by default, and it is absolute.** With
+  `sqoweWingman.remote.enabled` off, no code in `src/remote/` runs: no connection, no command, no
+  status-bar item. The settings of the feature are **application-scoped**, so a repository's
+  `.vscode/settings.json` can never redirect the relay or switch the feature on.
+- **Secrets stay in `SecretStorage`.** The relay token is never written to the settings, never
+  logged, and never put into a URL. Nothing in `src/remote/` logs a ciphertext.
+- **The room id is kept across reconnects** (§5.4): a network change or a sleep must not look like
+  a new window to the relay, and to the phone. A new room id is created only when Remote Control
+  starts in a window.
+- **Every connection sends `open` and then `devices`.** The relay admits phones only while a window
+  that has announced the device list *on its current connection* is connected.
+- **Keep-alive uses protocol pings, never application messages** — an application message is a
+  request on the Cloudflare free plan, and a ping is not.
+- **The mock relay enforces exactly the real relay's rules** — neither weaker nor stricter. A
+  change to `src/remote/mock-relay.ts` that makes it laxer is a change to the contract, and the
+  relay repository has to be changed in the same round.
+
 ## Security & robustness
 
 - Honor pi's **project-trust** gate before loading project `.pi/` resources.

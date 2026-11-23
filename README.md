@@ -287,6 +287,33 @@ are ignored with a brief note naming the model.
 > Tip: drag the Wingman view to the **secondary (right) side bar** so Source Control stays
 > visible on the left.
 
+## Remote Control
+
+**Remote Control** continues the session that is open in VS Code from a phone or any other
+browser: read the transcript, send a prompt, stop the agent, and answer the questions and
+permission prompts pi raises. The agent keeps running on the computer; the phone is a second
+window onto it.
+
+It is **off by default**, and it needs three things before it does anything:
+
+1. **Your own relay.** A small server that connects the VS Code window to the phone. There is no
+   default relay and no shared one — every user runs their own, because the relay serves the
+   phone's page and has to be trusted with it. The relay is a separate open-source project,
+   **`wingman-relay`**, with its own setup guide (`docs/self-hosting.md` in that repository). It
+   runs as a Docker container or as a Cloudflare Worker.
+2. **The relay's address**, in `sqoweWingman.remote.relayUrl`. It must be `https://` — the
+   extension presents the relay's token with every connection, so a token that travels in the
+   clear could be read and then used to open rooms on your relay. A plain `http://` address is
+   accepted only for a relay running on this computer.
+3. **The relay's token**, in `Sqowe Wingman: Set Remote Relay Token…`. It is kept in the
+   extension's secret storage, never in the settings.
+
+Then turn the feature on with `sqoweWingman.remote.enabled` and run
+**Sqowe Wingman: Start Remote Control**. The extension opens an outbound connection to the relay —
+no port is opened on this computer — and the phone pairs with a QR code.
+
+The relay's setup guide is the reference for everything above; this section is the short version.
+
 ## Development
 
 ```sh

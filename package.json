@@ -40,6 +40,9 @@
     "onCommand:sqoweWingman.showStats",
     "onCommand:sqoweWingman.reloadAgent",
     "onCommand:sqoweWingman.renameSession",
+    "onCommand:sqoweWingman.remoteStart",
+    "onCommand:sqoweWingman.remoteStop",
+    "onCommand:sqoweWingman.remoteSetToken",
     "onView:sqoweWingman.chat",
     "onView:sqoweWingman.sessions"
   ],
@@ -167,6 +170,21 @@
         "title": "Reload pi Agent…",
         "icon": "$(refresh)",
         "enablement": "!sqoweWingman.agentBusy"
+      },
+      {
+        "command": "sqoweWingman.remoteStart",
+        "category": "Sqowe Wingman",
+        "title": "Start Remote Control"
+      },
+      {
+        "command": "sqoweWingman.remoteStop",
+        "category": "Sqowe Wingman",
+        "title": "Stop Remote Control"
+      },
+      {
+        "command": "sqoweWingman.remoteSetToken",
+        "category": "Sqowe Wingman",
+        "title": "Set Remote Relay Token…"
       }
     ],
     "keybindings": [
@@ -182,6 +200,18 @@
         {
           "command": "sqoweWingman.renameSession",
           "when": "false"
+        },
+        {
+          "command": "sqoweWingman.remoteStart",
+          "when": "config.sqoweWingman.remote.enabled"
+        },
+        {
+          "command": "sqoweWingman.remoteStop",
+          "when": "config.sqoweWingman.remote.enabled"
+        },
+        {
+          "command": "sqoweWingman.remoteSetToken",
+          "when": "config.sqoweWingman.remote.enabled"
         }
       ],
       "view/title": [
@@ -330,6 +360,24 @@
           "maximum": 1024,
           "markdownDescription": "Maximum size, in **MB**, of the buffer that holds a single line of `pi`'s RPC output while Wingman waits for its terminating newline. A whole turn is delivered as one `agent_end` line whose size grows with the conversation — at a 1M-token context that is several MB, and larger still with pasted images. If a single line exceeds this cap, the `pi` process is terminated to bound memory use, so raise this for very large sessions. Takes effect when the agent next starts — reload the agent to apply.",
           "scope": "window"
+        },
+        "sqoweWingman.remote.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Master switch for **Remote Control** — continuing the session that is open in VS Code from a phone or another browser. Off (the default) means no connection to any relay, no remote command in the Command Palette, and no status-bar item. Turning it off stops Remote Control in every open window at once; the paired devices are kept, so turning it back on restores them.",
+          "scope": "application"
+        },
+        "sqoweWingman.remote.relayUrl": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The address of **your own** relay — a small server that connects this window to a phone browser. There is no default relay and no shared one: every user runs their own, and Wingman only ever opens an outbound connection to it, so no port is opened on this computer. The address must be `https://`, because the relay's token travels with every connection; a plain `http://` address is accepted only for a relay running on this computer. The setup guide is in the `wingman-relay` repository.",
+          "scope": "application"
+        },
+        "sqoweWingman.remote.autoStart": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Start Remote Control in every window as soon as the extension activates. The master switch still has to be on.",
+          "scope": "application"
         }
       }
     }
