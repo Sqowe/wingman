@@ -83,6 +83,40 @@ export const REMOTE_MAX_PART_ID_CHARS = 64;
 /** The longest name a phone may give itself when it pairs, in characters. */
 export const REMOTE_MAX_DEVICE_NAME_CHARS = 64;
 
+/**
+ * The characters a device name may not carry.
+ *
+ * The name is the phone's own word about itself, and VS Code shows it in the
+ * approval dialog and in the device list. A control character (a line break
+ * among them) or a mark that reverses the direction of the text lets a
+ * name rearrange the dialog around it — add a line of its own, or make
+ * itself read as something else. The line and paragraph separators break a
+ * line just as `\n` does.
+ *
+ * C0 and C1 controls with DEL; the Arabic letter mark; the left-to-right and
+ * right-to-left marks; the line and paragraph separators; the embeddings and
+ * overrides; the isolates.
+ */
+// eslint-disable-next-line no-control-regex
+const FORBIDDEN_NAME_CHARS =
+  /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/;
+
+/**
+ * Whether a device name may be shown and stored.
+ *
+ * One rule for both ends: the phone checks the name the user typed before it
+ * sends it, and the host checks what arrives.
+ */
+export function isValidDeviceName(name: unknown): name is string {
+  return (
+    typeof name === 'string' &&
+    name.length > 0 &&
+    name.length <= REMOTE_MAX_DEVICE_NAME_CHARS &&
+    name.trim().length > 0 &&
+    !FORBIDDEN_NAME_CHARS.test(name)
+  );
+}
+
 // ─── Cleartext handshake ─────────────────────────────────────────────────────
 
 /**
@@ -353,13 +387,36 @@ export interface RemotePairRejected {
 }
 
 /**
+ * The page has its key: it was imported and kept.
+ *
+ * The host cannot see the page's connection — the relay drops a frame for a
+ * page that has gone, and does not say so — so a `pairAccepted` that was
+ * sent is not a key that arrived. The host keeps the device only once this
+ * comes back, within `REMOTE_PAIR_CONFIRM_MS` (`remote-pairing.ts`) of the
+ * answer; without it the device is withdrawn, and the list holds no phone
+ * that has no key.
+ *
+ * The page sends it **after** the key is stored, so that the confirmation
+ * means "I can connect", not "I saw the answer".
+ */
+export interface RemotePairConfirmed {
+  t: 'pairConfirmed';
+  /** The device id from `pairAccepted` — the device this confirms. */
+  deviceId: string;
+}
+
+/**
  * Every message that travels inside a pairing channel.
  *
  * A separate set from {@link RemoteInnerMessage}, with its own parser: a
  * device session never accepts a pairing message, and a pairing channel
  * never accepts anything else.
  */
-export type RemotePairMessage = RemotePairRequest | RemotePairAccepted | RemotePairRejected;
+export type RemotePairMessage =
+  | RemotePairRequest
+  | RemotePairAccepted
+  | RemotePairRejected
+  | RemotePairConfirmed;
 
 // ─── Parsing ─────────────────────────────────────────────────────────────────
 
@@ -675,11 +732,17 @@ export function parseRemotePairMessage(raw: unknown): RemotePairParseResult {
   switch (t) {
     case 'pairRequest': {
       const name = raw['name'];
-      if (!isShortString(name, REMOTE_MAX_DEVICE_NAME_CHARS) || name.trim().length === 0) {
+      if (!isValidDeviceName(name)) {
         return { ok: false, reason: 'pairRequest: invalid name' };
       }
       return { ok: true, message: { t, name } };
     }
+
+    case 'pairConfirmed':
+      if (!isShortString(raw['deviceId'], 128)) {
+        return { ok: false, reason: 'pairConfirmed: invalid deviceId' };
+      }
+      return { ok: true, message: { t, deviceId: raw['deviceId'] } };
 
     case 'pairAccepted':
       if (!isShortString(raw['machine'], 128)) {

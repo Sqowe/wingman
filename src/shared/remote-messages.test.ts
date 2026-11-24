@@ -12,6 +12,7 @@ import {
   parseRemoteInnerMessage,
   parseRemotePairHandshakeMessage,
   parseRemotePairMessage,
+  isValidDeviceName,
   type RemoteInnerMessage,
   type RemotePairMessage,
 } from './remote-messages';
@@ -334,12 +335,13 @@ describe('parseRemotePairHandshakeMessage', () => {
 describe('parseRemotePairMessage', () => {
   const key = base64Encode(new Uint8Array(32).fill(7));
 
-  it('accepts the three pairing messages', () => {
+  it('accepts the four pairing messages', () => {
     const samples: RemotePairMessage[] = [
       { t: 'pairRequest', name: 'iPhone Safari' },
       { t: 'pairAccepted', machine: 'm1', deviceId: 'd1', deviceKey: key },
       { t: 'pairRejected', reason: 'refused' },
       { t: 'pairRejected', reason: 'expired' },
+      { t: 'pairConfirmed', deviceId: 'd1' },
     ];
     for (const sample of samples) {
       expect(parseRemotePairMessage(sample)).toEqual({ ok: true, message: sample });
@@ -353,6 +355,42 @@ describe('parseRemotePairMessage', () => {
       parseRemotePairMessage({ t: 'pairRequest', name: 'x'.repeat(REMOTE_MAX_DEVICE_NAME_CHARS + 1) })
         .ok,
     ).toBe(false);
+  });
+
+  it('refuses a name that could rearrange the dialog it is shown in', () => {
+    // A line break adds a line of the name's own to the approval; a mark
+    // that reverses the text makes the name read as something else.
+    const names = [
+      'iPhone\nThis request is from your own phone',
+      'iPhone\r',
+      'iPhone\t',
+      'iPhone\u0000',
+      'iPhone\u007F',
+      'iPhone\u0085',
+      'iPhone\u2028',
+      'iPhone\u2029',
+      'enohP\u202E',
+      '\u202Dphone',
+      '\u2066phone\u2069',
+      'phone\u200F',
+      'phone\u061C',
+    ];
+    for (const name of names) {
+      expect(isValidDeviceName(name)).toBe(false);
+      expect(parseRemotePairMessage({ t: 'pairRequest', name }).ok).toBe(false);
+    }
+  });
+
+  it('accepts a name in any script, emoji included', () => {
+    for (const name of ['Пиксель Миши', 'iPhone de José', '小米手机', 'Phone 👨\u200D👩\u200D👧']) {
+      expect(isValidDeviceName(name)).toBe(true);
+    }
+  });
+
+  it('refuses a confirmation without a device', () => {
+    expect(parseRemotePairMessage({ t: 'pairConfirmed' }).ok).toBe(false);
+    expect(parseRemotePairMessage({ t: 'pairConfirmed', deviceId: '' }).ok).toBe(false);
+    expect(parseRemotePairMessage({ t: 'pairConfirmed', deviceId: 'x'.repeat(129) }).ok).toBe(false);
   });
 
   it('refuses a device key that is not exactly 32 bytes', () => {
