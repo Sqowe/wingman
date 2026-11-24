@@ -86,8 +86,14 @@ export interface RelayClientOptions {
   machine: string;
   /** The room this window opens. */
   room: string;
-  /** The device ids to announce — called on **every** connection. */
-  devices: () => readonly string[];
+  /**
+   * The device ids to announce — called on **every** connection.
+   *
+   * `undefined` means the list is **not known**: nothing is announced, and
+   * the relay keeps the list it has. Announcing an empty list instead would
+   * drop every paired phone.
+   */
+  devices: () => readonly string[] | undefined;
   /**
    * How long to wait for the relay's greeting.
    *
@@ -179,11 +185,18 @@ export class RelayClient {
       // device list on its current connection is connected — so the list is
       // announced on every connection, not only on the first one.
       this._send({ op: 'open', machine: this._options.machine, room: this._options.room });
-      this._send({
-        op: 'devices',
-        machine: this._options.machine,
-        devices: [...this._options.devices()],
-      });
+      const devices = this._options.devices();
+      if (devices === undefined) {
+        // The list is not known. Announcing nothing keeps the list the relay
+        // has; announcing an empty one would drop every paired phone.
+        this._log('the device list is not known — it is not announced');
+      } else {
+        this._send({
+          op: 'devices',
+          machine: this._options.machine,
+          devices: [...devices],
+        });
+      }
       this._options.events?.onReady?.();
       this._armWelcomeTimer();
       this._startHeartbeat();
@@ -248,6 +261,28 @@ export class RelayClient {
     if (!this._socket || this._socket.readyState !== WebSocket.OPEN) return false;
     this._socket.send(encodeRelayEnvelope(envelope));
     return true;
+  }
+
+  /**
+   * Announce the device list — again.
+   *
+   * The list is announced on every connection, but a phone that has just
+   * been paired has to be admitted **now**: the relay refuses a device it
+   * has not been told about, and the phone wants to connect the moment it
+   * has its key.
+   */
+  public announceDevices(): boolean {
+    const devices = this._options.devices();
+    if (devices === undefined) {
+      // The list is not known: the relay keeps the one it has.
+      this._log('the device list is not known — it is not announced');
+      return false;
+    }
+    return this.send({
+      op: 'devices',
+      machine: this._options.machine,
+      devices: [...devices],
+    });
   }
 
   /**

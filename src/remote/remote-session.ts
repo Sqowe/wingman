@@ -18,6 +18,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import type { RelayEnvelope } from '../shared/remote-envelope';
 import {
   RelayClient,
   relayIsTooOld,
@@ -70,14 +71,20 @@ export interface RemoteSessionEvents {
 
 /** How the session is set up. */
 export interface RemoteSessionOptions {
-  /** The machine this window belongs to — created once, kept in `globalState`. */
+  /** The machine this window belongs to — created once, kept in a file (`machine-id.ts`). */
   machineId: string;
   /** The base URL of the user's own relay. */
   relayUrl: string;
   /** The relay token. */
   token: string;
-  /** The device ids to announce on every connection. */
-  devices?: () => readonly string[];
+  /**
+   * The device ids to announce on every connection.
+   *
+   * `undefined` means the list is **not known**: nothing is announced, and
+   * the relay keeps the list it has. Announcing an empty list instead would
+   * drop every paired phone.
+   */
+  devices?: () => readonly string[] | undefined;
   /** The room id — injected by the tests; a random one otherwise. */
   roomId?: string;
   /** The first delay between two attempts, in milliseconds. */
@@ -145,6 +152,8 @@ export class RemoteSession {
   private _state: RemoteSessionState = 'off';
   private _fatal?: RemoteFatalReason;
   private readonly _roomId: string;
+  /** The watchers of the session's state. */
+  private readonly _stateListeners = new Set<(state: RemoteSessionState) => void>();
 
   constructor(options: RemoteSessionOptions) {
     this._options = options;
@@ -275,6 +284,96 @@ export class RemoteSession {
     }
   }
 
+  private _send(envelope: RelayEnvelope): boolean {
+    return this._client?.send(envelope) ?? false;
+  }
+
+  /**
+   * Watch the session's state.
+   *
+   * The state is a fact about the connection, and something that has to be
+   * waited for: the pairing channel can only be announced when the relay
+   * connection is up.
+   */
+  public onStateChange(listener: (state: RemoteSessionState) => void): { dispose(): void } {
+    this._stateListeners.add(listener);
+    return {
+      dispose: () => {
+        this._stateListeners.delete(listener);
+      },
+    };
+  }
+
+  /**
+   * Resolve when the session is online.
+   *
+   * Returns false when it did not happen in time — the connection may be
+   * down, or the relay may be refusing it. A caller that has to announce
+   * something at the relay waits for this: a frame sent on a socket that is
+   * not open is lost, and the relay would never learn of it.
+   */
+  public async whenOnline(timeoutMs = 15_000): Promise<boolean> {
+    if (this._state === 'online') return true;
+    // The session is already over: waiting for it to come online would leave
+    // the caller hanging for no reason.
+    if (this._state === 'off' || this._state === 'error') return false;
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        subscription.dispose();
+        resolve(false);
+      }, timeoutMs);
+      timer.unref?.();
+      const subscription = this.onStateChange((state) => {
+        if (state === 'online') {
+          clearTimeout(timer);
+          subscription.dispose();
+          resolve(true);
+          return;
+        }
+        // The session is over — stopped, or failed. Waiting for it to come
+        // online would leave the caller hanging for no reason.
+        if (state === 'off' || state === 'error') {
+          clearTimeout(timer);
+          subscription.dispose();
+          resolve(false);
+        }
+      });
+    });
+  }
+
+  /**
+   * Open a pairing channel at the relay.
+   *
+   * The channel lives as long as **this connection**: the relay forgets a
+   * window's pairing channels when the connection that announced them goes,
+   * and tells a page that comes looking for one that the code is gone. So a
+   * channel is never announced again on the next connection — the pairing
+   * ends its attempts when the connection drops instead
+   * (`PairingManager.onConnectionLost`).
+   */
+  public openPairingChannel(pairId: string): boolean {
+    return this._send({
+      op: 'pairOpen',
+      machine: this._options.machineId,
+      pairId,
+    });
+  }
+
+  /** Close a pairing channel at the relay. */
+  public closePairingChannel(pairId: string): boolean {
+    return this._send({ op: 'pairClose', pairId });
+  }
+
+  /** Send a frame on a pairing channel. */
+  public sendPairFrame(pairId: string, ct: string): boolean {
+    return this._send({ op: 'pairFrame', pairId, ct });
+  }
+
+  /** Announce the device list to the relay again. */
+  public announceDevices(): boolean {
+    return this._client?.announceDevices() ?? false;
+  }
+
   /**
    * The relay greeted us.
    *
@@ -366,6 +465,13 @@ export class RemoteSession {
     if (this._state === state) return;
     this._state = state;
     this._options.events?.onStateChange?.(state, detail);
+    for (const listener of [...this._stateListeners]) {
+      try {
+        listener(state);
+      } catch {
+        // A listener that throws must not stop the others.
+      }
+    }
   }
 
   private _clearTimer(): void {

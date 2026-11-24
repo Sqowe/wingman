@@ -524,6 +524,56 @@ export interface CodexMemoryMessage {
 }
 
 /**
+ * A pairing code — the QR code a phone scans to be paired.
+ *
+ * The matrix is computed by the host and drawn by the webview as an SVG: a
+ * `data:` image would mean a CSP change, and injected HTML is not allowed
+ * in the webview at all. A matrix is plain data.
+ *
+ * The card stays in the transcript: the code is part of what happened in
+ * this window. Its **status** changes as the attempt goes on, and the host
+ * re-posts the same id with the new status:
+ *
+ *  - `waiting` — the code is on screen and can be scanned;
+ *  - `requested` — a phone has asked to be paired: the code is spent, and
+ *    the attempt waits for the user's answer and then for the phone to
+ *    confirm that it has its key;
+ *  - `approved` — the phone is paired;
+ *  - `refused` — the user said no;
+ *  - `expired` — the code ran out before the user answered;
+ *  - `cancelled` — Remote Control stopped in this window;
+ *  - `disconnected` — the connection to the relay dropped, and the relay
+ *    forgot the code with it;
+ *  - `failed` — something went wrong; the details are in the output channel.
+ */
+export interface PairingCodeMessage {
+  type: 'pairingCode';
+  /** This pairing attempt's id. The same on every update. */
+  id: string;
+  /** The QR matrix — one string per row, '0' or '1'. */
+  rows: string[];
+  /** The link the QR code carries, shown as text as well. */
+  link: string;
+  /** When the code stops being valid, epoch milliseconds. */
+  expiresAt: number;
+  /** Where the attempt stands. */
+  status: PairingCodeStatus;
+  /** The name the phone asked to be paired under, once it has asked. */
+  deviceName?: string;
+}
+
+/** Where a pairing attempt stands — see {@link PairingCodeMessage}. */
+export type PairingCodeStatus =
+  | 'waiting'
+  | 'requested'
+  | 'approved'
+  | 'refused'
+  | 'expired'
+  | 'cancelled'
+  | 'disconnected'
+  | 'failed';
+
+/**
  * Sent by the host with the chat UI configuration (whether to show the "View
  * Diff" button on completed `edit` tool cards), per the
  * `sqoweWingman.showViewDiffButton` setting. Pushed once on startup, replayed on
@@ -554,6 +604,7 @@ export type HostMessage =
   | SessionMessagesMessage
   | ModelStateMessage
   | ChatConfigMessage
+  | PairingCodeMessage
   | InstructionFilesMessage
   | ClaudeMemoryMessage
   | CodexMemoryMessage

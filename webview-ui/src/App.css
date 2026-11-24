@@ -1596,3 +1596,73 @@ button.question-card__option:focus-visible,
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 2px;
 }
+
+/* ── The pairing card ────────────────────────────────────────────────────
+   The QR code a phone scans to be paired. The matrix arrives from the host
+   as plain data and is drawn as an SVG — a `data:` image would mean a CSP
+   change, and injected HTML is not allowed in the webview at all.
+
+   The code itself is black on white whatever the theme: a QR code is read
+   by contrast, and a themed one would fail on a light phone screen. */
+
+.pairing-card {
+  margin: 6px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: 4px;
+  background: var(--vscode-editorWidget-background);
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+}
+
+/* A finished attempt is a record, not a prompt — recede it. */
+.pairing-card--approved,
+.pairing-card--refused,
+.pairing-card--expired {
+  border-color: var(--vscode-widget-border, var(--vscode-panel-border));
+  opacity: 0.9;
+}
+
+.pairing-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.pairing-card__chip {
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 0.85em;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+
+.pairing-card__status {
+  margin-left: auto;
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.pairing-card__qr {
+  display: block;
+  width: 220px;
+  height: 220px;
+  max-width: 100%;
+  margin: 0 auto 8px;
+  background: #ffffff;
+  border-radius: 3px;
+}
+
+.pairing-card__note {
+  margin: 4px 0;
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.pairing-card__link {
+  margin: 4px 0;
+  font-size: 0.8em;
+  word-break: break-all;
+  color: var(--vscode-descriptionForeground);
+  user-select: all;
+}

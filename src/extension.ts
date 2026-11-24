@@ -21,7 +21,7 @@ import { registerSessions } from './sessions';
 import { promptForTrust, registerTrustCommands } from './trust/trust-commands';
 import { RemoteManager } from './remote/remote-manager';
 import { readRemoteSettings } from './remote/settings-host';
-import { setRemoteRelayToken, startRemoteControl, stopRemoteControl } from './commands/remote';
+import { setRemoteRelayToken, startRemoteControl, stopRemoteControl, pairPhone, manageRemoteDevices } from './commands/remote';
 import type { DialogStyle } from './ui-protocol/bridge';
 import type { PiStatus } from './shared/messages';
 
@@ -232,18 +232,6 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
-  // ── Remote Control ─────────────────────────────────────────────────────────
-  // The manager owns this window's connection: the machine id, the relay
-  // token and the session itself. With `sqoweWingman.remote.enabled` off it
-  // does nothing at all — no connection to any relay, no remote command, and
-  // no status-bar item.
-  const remoteManager = new RemoteManager({
-    storageDir: context.globalStorageUri.fsPath,
-    secrets: context.secrets,
-    log: (line) => controller.outputChannel.appendLine(line),
-  });
-  context.subscriptions.push(remoteManager);
-
   // ── Diff service ──────────────────────────────────────────────────────────
   const diffService = new DiffService();
   context.subscriptions.push(
@@ -264,6 +252,19 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
   controller.setProvider(provider);
+
+  // ── Remote Control ─────────────────────────────────────────────────────────
+  // The manager owns this window's connection: the machine id, the relay
+  // token, the paired devices and the session itself. With
+  // `sqoweWingman.remote.enabled` off it does nothing at all — no connection
+  // to any relay, no remote command, and no status-bar item.
+  const remoteManager = new RemoteManager({
+    storageDir: context.globalStorageUri.fsPath,
+    secrets: context.secrets,
+    log: (line) => controller.outputChannel.appendLine(line),
+    showPairingCode: (card) => provider.postPairingCode(card),
+  });
+  context.subscriptions.push(remoteManager);
 
   // Seed the webview with whatever model state the controller already has
   // (e.g. restored from a previous session). If it's null the webview
@@ -371,6 +372,12 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand('sqoweWingman.remoteSetToken', () =>
       setRemoteRelayToken(remoteManager),
+    ),
+    vscode.commands.registerCommand('sqoweWingman.remotePair', () =>
+      pairPhone(remoteManager),
+    ),
+    vscode.commands.registerCommand('sqoweWingman.remoteDevices', () =>
+      manageRemoteDevices(remoteManager),
     ),
   );
 

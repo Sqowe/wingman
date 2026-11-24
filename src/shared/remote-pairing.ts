@@ -15,6 +15,10 @@
  *    as the additional data, the page sending in the device's direction and
  *    the host in the host's: `pairRequest`, then `pairAccepted` or
  *    `pairRejected`.
+ * 5. After `pairAccepted` the page stores its key and answers
+ *    `pairConfirmed`. Only then does the host keep the device: it cannot see
+ *    whether the page is still there, and a key that never arrived must not
+ *    leave a device in the list.
  *
  * Runs on both ends, like the rest of `src/shared/remote-*`: the platform's
  * WebCrypto is passed in.
@@ -42,6 +46,16 @@ export const REMOTE_PAIR_ID_BYTES = 16;
 
 /** How long a pairing code is valid, in milliseconds. */
 export const REMOTE_PAIR_LIFETIME_MS = 5 * 60 * 1000;
+
+/**
+ * How long the host waits for the page's `pairConfirmed` after it has sent
+ * the key, in milliseconds.
+ *
+ * The page only has to import the key and keep it — a moment's work — so
+ * the window is generous for a slow phone and short enough that a page that
+ * has gone does not leave a device behind for long.
+ */
+export const REMOTE_PAIR_CONFIRM_MS = 30 * 1000;
 
 /** The direction the page seals its frames in — a device's. */
 export const PAIR_DIRECTION_PAGE = DIRECTION_DEVICE_TO_HOST;

@@ -15,7 +15,7 @@ import type { SecretStorage } from 'vscode';
 vi.mock('vscode', async () => import('../__mocks__/vscode'));
 
 import * as vscode from 'vscode';
-import { startRemoteControl, stopRemoteControl, setRemoteRelayToken } from './remote';
+import { startRemoteControl, stopRemoteControl, setRemoteRelayToken, pairPhone, manageRemoteDevices } from './remote';
 import { RemoteManager, REMOTE_TOKEN_SECRET_KEY } from '../remote/remote-manager';
 import { MockRelay } from '../remote/mock-relay';
 
@@ -153,6 +153,92 @@ describe('stopRemoteControl', () => {
     expect(manager.running).toBe(true);
     stopRemoteControl(manager);
     expect(manager.running).toBe(false);
+    manager.dispose();
+  });
+});
+
+describe('pairPhone', () => {
+  it('asks the manager for a code', async () => {
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN }),
+    });
+    const pair = vi.spyOn(manager, 'pairPhone').mockResolvedValue(null);
+    await pairPhone(manager);
+    expect(pair).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });
+});
+
+describe('manageRemoteDevices', () => {
+  it('says so when nothing is paired', async () => {
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN }),
+    });
+    const info = vi.spyOn(vscode.window, 'showInformationMessage');
+    await manageRemoteDevices(manager);
+    expect(info.mock.calls[0][0]).toContain('no phone is paired');
+    manager.dispose();
+  });
+
+  it('lists the paired phones', async () => {
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN }),
+    });
+    await manager.devices.add({
+      name: 'iPhone Safari',
+      pairedAt: 1_700_000_000_000,
+    });
+    const pick = vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValue(undefined as never);
+    await manageRemoteDevices(manager);
+    expect(pick).toHaveBeenCalledTimes(1);
+    const items = pick.mock.calls[0][0] as Array<{ label: string; description: string }>;
+    expect(items[0]?.label).toBe('iPhone Safari');
+    expect(items[0]?.description).toBe('not connected');
+    manager.dispose();
+  });
+
+  it('revokes the phone the user picked', async () => {
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN }),
+    });
+    const device = await manager.devices.add({
+      name: 'iPhone Safari',
+      pairedAt: 1_700_000_000_000,
+    });
+    vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValue({
+      label: 'iPhone Safari',
+      description: 'not connected',
+      detail: '',
+      device: { id: device.id },
+    } as never);
+    vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue('Revoke' as never);
+    await manageRemoteDevices(manager);
+    expect(await manager.devices.list()).toEqual([]);
+    manager.dispose();
+  });
+
+  it('revokes nothing when the user says no', async () => {
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN }),
+    });
+    const device = await manager.devices.add({
+      name: 'iPhone Safari',
+      pairedAt: 1_700_000_000_000,
+    });
+    vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValue({
+      label: 'iPhone Safari',
+      description: 'not connected',
+      detail: '',
+      device: { id: device.id },
+    } as never);
+    vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(undefined as never);
+    await manageRemoteDevices(manager);
+    expect(await manager.devices.list()).toHaveLength(1);
     manager.dispose();
   });
 });

@@ -68,6 +68,7 @@ export default function App() {
   const setSessionStatsSettled = useChatStore((s) => s.setSessionStatsSettled);
   const addQuestionCard = useChatStore((s) => s.addQuestionCard);
   const withdrawQuestionCard = useChatStore((s) => s.withdrawQuestionCard);
+  const addPairingCard = useChatStore((s) => s.addPairingCard);
 
   // rAF coalescer: buffer incoming agentEvent messages and flush per frame.
   const pendingEvents = useRef<RpcEvent[]>([]);
@@ -251,6 +252,12 @@ export default function App() {
           // The host has already answered pi; the card only needs to stop
           // accepting input and leave a note.
           withdrawQuestionCard(msg.id, msg.reason);
+          break;
+
+        case 'pairingCode':
+          // The pairing code, and its later states. The card replaces itself
+          // in the transcript, so the code is not shown twice.
+          addPairingCard(msg);
           break;
       }
     };

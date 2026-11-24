@@ -50,6 +50,97 @@ export function stopRemoteControl(manager: RemoteManager): void {
 }
 
 /**
+ * Pair a phone.
+ *
+ * The code is shown in the chat panel as a QR code: the phone scans it with
+ * its camera, and VS Code asks whether the phone may be paired. The code
+ * lives five minutes and answers one request.
+ */
+export async function pairPhone(manager: RemoteManager): Promise<void> {
+  const card = await manager.pairPhone();
+  if (!card) return;
+  // The code is shown in the chat panel, so the panel is brought forward:
+  // a code nobody can see is a code nobody can scan.
+  await vscode.commands.executeCommand('sqoweWingman.chat.focus');
+}
+
+/**
+ * Manage the paired phones: list them, and revoke one.
+ *
+ * Revoking deletes the phone's key, so its next handshake fails, and the
+ * device list is announced again — the relay closes the phone's connection
+ * at once when it is dropped from the list.
+ */
+export async function manageRemoteDevices(manager: RemoteManager): Promise<void> {
+  let devices;
+  try {
+    devices = await manager.listDevices();
+  } catch (err) {
+    // The list could not be read. The user is told, and nothing is changed.
+    manager.logFailure(`the paired phones could not be read: ${String(err)}`);
+    void vscode.window.showErrorMessage(
+      'Sqowe Wingman: the paired phones could not be read. The details are in the output channel.',
+    );
+    return;
+  }
+  if (devices.length === 0) {
+    void vscode.window.showInformationMessage(
+      'Sqowe Wingman: no phone is paired with this computer yet.',
+    );
+    return;
+  }
+  const items = devices.map((device) => ({
+    label: device.name,
+    description: device.connected ? 'connected' : 'not connected',
+    detail:
+      `Paired ${formatWhen(device.pairedAt)} · ` +
+      `last seen ${device.lastSeen !== undefined ? formatWhen(device.lastSeen) : 'never'}`,
+    device,
+  }));
+  const picked = await vscode.window.showQuickPick(items, {
+    placeHolder: 'Select a phone to revoke',
+  });
+  if (!picked) return;
+
+  const confirmed = await vscode.window.showWarningMessage(
+    `Revoke "${picked.label}"? The phone is disconnected and has to be paired again.`,
+    { modal: true },
+    'Revoke',
+  );
+  if (confirmed !== 'Revoke') return;
+
+  let revoked: boolean;
+  try {
+    revoked = await manager.revokeDevice(picked.device.id);
+  } catch (err) {
+    manager.logFailure(`the phone could not be revoked: ${String(err)}`);
+    void vscode.window.showErrorMessage(
+      'Sqowe Wingman: the phone could not be revoked. The details are in the output channel.',
+    );
+    return;
+  }
+  if (!revoked) {
+    // Another window may have revoked it while the list was open.
+    void vscode.window.showInformationMessage(
+      `Sqowe Wingman: "${picked.label}" is not paired with this computer any more.`,
+    );
+    return;
+  }
+  void vscode.window.showInformationMessage(
+    `Sqowe Wingman: "${picked.label}" was revoked.`,
+  );
+}
+
+/** A moment in time, in the user's own format. */
+function formatWhen(when: number): string {
+  try {
+    return new Date(when).toLocaleString();
+  } catch {
+    return String(when);
+  }
+}
+
+/**
  * Set the relay token.
  *
  * The token is chosen by whoever deploys the relay, and it stops strangers

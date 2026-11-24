@@ -158,6 +158,8 @@ export interface HostOpRecord {
   device?: string;
   /** The device list of a `devices` op. */
   devices?: string[];
+  /** The pairing channel of a `pairFrame` op. */
+  pairId?: string;
 }
 
 /** One connected device. */
@@ -1070,6 +1072,7 @@ function recordOf(envelope: RelayEnvelope): HostOpRecord {
     case 'pairClose':
       break;
     case 'pairFrame':
+      record.pairId = envelope.pairId;
       break;
     default:
       break;

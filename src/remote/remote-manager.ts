@@ -24,9 +24,26 @@ import { RemoteStatusBar } from './status-bar';
 import { REMOTE_SELF_HOSTING_URL } from './guide';
 import { normalizeRelayUrl, type RemoteSettings } from './settings';
 import { readRemoteSettings } from './settings-host';
+import { DeviceStore, isDeviceSecret } from './device-store';
+import { PairingManager } from './pairing';
+import type { PairingCodeMessage } from '../shared/messages';
+import { webcrypto } from 'node:crypto';
+import type { RemoteCrypto } from '../shared/remote-crypto';
+
+/** What the management list shows about a paired phone. */
+export interface RemoteDeviceInfo {
+  id: string;
+  name: string;
+  pairedAt: number;
+  lastSeen?: number;
+  connected: boolean;
+}
 
 /** Where the relay token is kept. */
 export const REMOTE_TOKEN_SECRET_KEY = 'sqoweWingman.remote.relayToken';
+
+/** The button the master switch's notification offers. */
+export const FORGET_PAIRED_DEVICES = 'Forget paired devices';
 
 /**
  * Where the self-hosting guide lives.
@@ -42,8 +59,8 @@ export interface RemoteManagerOptions {
   storageDir: string;
   /** Where the relay token is kept. */
   secrets: vscode.SecretStorage;
-  /** The device ids to announce on every connection. */
-  devices?: () => readonly string[];
+  /** Show a pairing code in the transcript. */
+  showPairingCode?: (card: PairingCodeMessage) => void;
   /** Where the manager's own lines go — the extension's output channel. */
   log?: (line: string) => void;
 }
@@ -62,6 +79,8 @@ export type RemoteStartOutcome =
   | 'no-relay-url'
   /** No relay token is stored. */
   | 'no-token'
+  /** The paired phones could not be read — the list must not be announced. */
+  | 'device-list-unavailable'
   /** The start failed — the secret storage, the storage directory, or the socket. */
   | 'failed';
 
@@ -116,6 +135,13 @@ export function startOutcomeNotice(outcome: RemoteStartOutcome): StartOutcomeNot
         severity: 'warning',
         action: { label: 'Set Remote Relay Token', kind: 'token' },
       };
+    case 'device-list-unavailable':
+      return {
+        message:
+          'Sqowe Wingman: the paired phones could not be read, so Remote Control was not started. ' +
+          'The details are in the output channel.',
+        severity: 'error',
+      };
     case 'failed':
       return {
         message:
@@ -159,10 +185,15 @@ export function showStartOutcomeNotice(notice: StartOutcomeNotice | undefined): 
 export class RemoteManager implements vscode.Disposable {
   private readonly _options: RemoteManagerOptions;
   private readonly _statusBar = new RemoteStatusBar();
+  /** The phones paired with this machine — shared by every window. */
+  private readonly _devices: DeviceStore;
   private _session?: RemoteSession;
+  private _pairing?: PairingManager;
   private _machineId?: string;
   /** The relay address the running session was started with. */
   private _startedWithUrl = '';
+  /** The devices the relay has told us are connected. */
+  private readonly _connected = new Set<string>();
   /**
    * Bumped whenever the world changes under a pending start.
    *
@@ -188,6 +219,58 @@ export class RemoteManager implements vscode.Disposable {
 
   constructor(options: RemoteManagerOptions) {
     this._options = options;
+    // The store's lock lives beside the machine id: the two windows of a
+    // profile keep each other out of the device list.
+    this._devices = new DeviceStore(options.secrets, options.storageDir, {
+      log: (line) => options.log?.(`[remote] ${line}`),
+    });
+    // The device list belongs to the machine, not to a window: a change made
+    // in one window has to reach the others. The secret storage is shared by
+    // every window of the profile, and its change event is how they hear
+    // about each other.
+    this._secretsSubscription = options.secrets.onDidChange((event) => {
+      // Only the device list matters here. The relay token lives in the same
+      // secret storage, and reloading the list for it would be a read for
+      // nothing — and an announcement of a list that did not change.
+      //
+      // A **device's key** matters too: a revocation deletes the key first
+      // and the list afterwards, so a window that died in between would
+      // leave the other windows holding a revoked phone — and announcing it
+      // to the relay, which would keep the phone connected.
+      const key = (event as { key?: string } | undefined)?.key;
+      if (key !== undefined && !isDeviceSecret(key)) return;
+      if (this._intent?.enabled !== true) {
+        // Remote Control is off, and no remote code reads anything while it
+        // is off. The cached list is dropped instead, so that it is read
+        // afresh when it is next needed — a start reads it anyway.
+        void this._devices.invalidate();
+        return;
+      }
+      void this._devices.reload().catch((err) => {
+        this._handleStoreFailure(err);
+      });
+    });
+    // The list the relay knows has to follow the list the store holds: a
+    // phone that was revoked, or one that another window paired, has to be
+    // announced at once — the relay closes a phone it no longer allows.
+    this._devicesSubscription = this._devices.onDidChange(() => {
+      this._announceDevices();
+    });
+  }
+
+  private readonly _secretsSubscription: vscode.Disposable;
+  private readonly _devicesSubscription: { dispose(): void };
+  /** The device ids that were last announced — the list only changes once. */
+  private _announcedIds?: string;
+
+  /** The phones paired with this machine. */
+  public get devices(): DeviceStore {
+    return this._devices;
+  }
+
+  /** How many phones the relay has told us are connected. */
+  public get connectedCount(): number {
+    return this._connected.size;
   }
 
   /** The machine id of this profile — the same in every window. */
@@ -277,6 +360,44 @@ export class RemoteManager implements vscode.Disposable {
     const relayUrl = normalizeRelayUrl(settings.relayUrl);
     if (relayUrl === '') return 'no-relay-url';
 
+    // A session that is running for this very relay is the answer already:
+    // nothing is read and nothing changes. The list it announces is kept
+    // current by the store's own notifications.
+    if (this._session && this._session.state !== 'error' && this._startedWithUrl === relayUrl) {
+      this._session.start();
+      return 'already-running';
+    }
+
+    // The paired phones have to be read **before** the session announces the
+    // device list: a window that starts with an empty cache would announce an
+    // empty list, and the relay would drop every paired phone at once. The
+    // read is **forced** — a cached list is not proof of what is stored now.
+    try {
+      await this._devices.reload();
+    } catch (err) {
+      // The list is unknown now — whichever start asked for it. A session
+      // that is still there, whatever start it belongs to, must not go on
+      // announcing a list this window no longer knows: a revoked phone would
+      // stay admitted. The caller reports the failure, so the suspension
+      // itself is quiet; for a stopped window there is no session to stop.
+      // Whether **this** start is still wanted is decided first: the
+      // suspension below moves the generation on by itself.
+      const cancelled = generation !== this._generation;
+      if (this._session && this._devices.unavailable) this._suspendForDeviceList(false);
+      // A start that was cancelled while the list was read reports nothing
+      // more: the user has already said what they want.
+      if (cancelled) return 'cancelled';
+      this._options.log?.(
+        `[remote] the paired phones could not be read — Remote Control was not started: ${String(err)}`,
+      );
+      return 'device-list-unavailable';
+    }
+    // The world may have moved on while the list was read — a stop, the
+    // master switch going off, a newer start. Nothing after this point may
+    // happen for a start that is no longer wanted: not the session's
+    // cleanup, and not the read of the relay token.
+    if (generation !== this._generation) return 'cancelled';
+
     // A session that failed cannot be reused: its token and its address were
     // fixed when it was created, and the reason it failed — a wrong token, a
     // relay that is too old — is exactly what the user has just corrected.
@@ -297,24 +418,80 @@ export class RemoteManager implements vscode.Disposable {
 
     const token = await this._options.secrets.get(REMOTE_TOKEN_SECRET_KEY);
     // The world may have moved on while the secret was being read: a stop, a
-    // dispose, the master switch going off, or the relay's address changing.
+    // dispose, the master switch going off, the relay's address changing —
+    // or the device list that could not be read.
     if (generation !== this._generation) return 'cancelled';
     if (this._session) return 'already-running';
     if (!token) return 'no-token';
+    // The list must be readable at the moment the session is created: the
+    // session announces it, and an announcement of a list this window does
+    // not know is worse than no session at all.
+    if (this._devices.unavailable) return 'device-list-unavailable';
 
     const session = new RemoteSession({
       machineId: this.machineId,
       relayUrl,
       token,
-      devices: this._options.devices ?? (() => []),
+      // `undefined` while the list is not known: the relay then keeps the
+      // list it has, instead of being told that no phone is paired.
+      devices: () => (this._devices.unavailable ? undefined : this._devices.cachedIds()),
       events: {
-        onStateChange: (state, detail) => this._statusBar.update(state, detail),
+        onStateChange: (state, detail) => {
+          if (state !== 'online') {
+            // The connection is gone, or on its way: the roster of connected
+            // phones is not known any more. The `deviceLeft` events of the
+            // phones that went while the connection was down are missed, so
+            // the roster starts empty on every new connection.
+            this._connected.clear();
+            // What the relay was told belongs to the connection that told it:
+            // the next connection is told the list when it opens, and the
+            // first change after that is announced whatever it was before.
+            this._announcedIds = undefined;
+            // The relay forgets this window's pairing channels with the
+            // connection, and tells a phone that comes looking for one that
+            // the code is gone: the codes on screen end here too.
+            this._pairing?.onConnectionLost();
+          }
+          this._statusBar.update(state, detail, this.connectedCount);
+        },
         onFatal: (reason, detail) => this._onFatal(reason, detail),
+        onDeviceJoined: (_room, device) => {
+          this._connected.add(device);
+          this._statusBar.update(this.state, undefined, this.connectedCount);
+          void this._devices.touch(device, Date.now()).catch((err) => {
+            this._onTouchFailed(err);
+          });
+        },
+        onDeviceLeft: (_room, device) => {
+          this._connected.delete(device);
+          this._statusBar.update(this.state, undefined, this.connectedCount);
+        },
+        onPairFrame: (pairId, ct) => {
+          void this._pairing?.onFrame(pairId, ct);
+        },
       },
       log: this._options.log,
     });
     this._session = session;
     this._startedWithUrl = relayUrl;
+    this._pairing = new PairingManager({
+      crypto: webcrypto as unknown as RemoteCrypto,
+      machine: this.machineId,
+      relayUrl,
+      store: this._devices,
+      // The same path as every other announcement: a pairing's list has
+      // usually been announced by the store's own notification already, and
+      // the relay is not told it twice. What matters to the pairing is
+      // whether the relay **has** the list — and that is what this answers.
+      announceDevices: () => this._session === session && this._announceDevices(),
+      openChannel: (pairId) => session.openPairingChannel(pairId),
+      closeChannel: (pairId) => session.closePairingChannel(pairId),
+      sendFrame: (pairId, ct) => session.sendPairFrame(pairId, ct),
+      show: (card) => this._options.showPairingCode?.(card),
+      approve: (deviceName) => this._approveDevice(deviceName),
+      onStoreFailure: (err) => this._handleStoreFailure(err),
+      log: (line) => this._options.log?.(`[remote] ${line}`),
+    });
     try {
       session.start();
     } catch (err) {
@@ -326,11 +503,201 @@ export class RemoteManager implements vscode.Disposable {
     return 'started';
   }
 
+  /**
+   * Ask the user whether a phone may be paired.
+   *
+   * A modal: the decision is a security one, and the developer is at the
+   * computer when pairing. The name the phone sent is shown — it is what the
+   * phone calls itself, so it is a hint and not an identity.
+   */
+  private async _approveDevice(deviceName: string): Promise<boolean> {
+    const choice = await vscode.window.showWarningMessage(
+      `Pair "${deviceName}" with this computer?`,
+      {
+        modal: true,
+        // What a paired phone can do, plainly: the approval is a security
+        // decision, and "answer your questions" would hide the part that
+        // matters — a permission prompt answered from the phone lets a
+        // command run here.
+        detail:
+          'A paired phone can read the conversation, send prompts to the agent, stop it, and ' +
+          'answer its questions and permission prompts — including allowing commands to run ' +
+          'on this computer. Allow only a phone you own.',
+      },
+      'Allow',
+      'Deny',
+    );
+    return choice === 'Allow';
+  }
+
+  /**
+   * Begin a pairing attempt: a secret, a QR code, and a channel at the relay.
+   *
+   * Returns the code that was shown, or null when the relay refused the
+   * channel.
+   */
+  public async pairPhone(): Promise<PairingCodeMessage | null> {
+    const session = this._session;
+    const pairing = this._pairing;
+    if (!session || !pairing) {
+      void vscode.window.showWarningMessage(
+        'Sqowe Wingman: start Remote Control before pairing a phone.',
+      );
+      return null;
+    }
+    // The channel has to be announced at the relay, and a frame sent on a
+    // socket that is not open is lost — so the pairing waits for the
+    // connection.
+    if (!(await session.whenOnline())) {
+      void vscode.window.showWarningMessage(
+        'Sqowe Wingman: the relay connection is not up yet. The details are in the output channel.',
+      );
+      return null;
+    }
+    // The world may have moved on while we waited: the session may have been
+    // replaced, or stopped.
+    if (this._session !== session || this._pairing !== pairing) {
+      void vscode.window.showWarningMessage(
+        'Sqowe Wingman: Remote Control was restarted while the phone was being paired. Try again.',
+      );
+      return null;
+    }
+    let card: PairingCodeMessage | null;
+    try {
+      card = await pairing.begin();
+    } catch (err) {
+      // The QR code, the crypto or the display may fail. The details go to
+      // the output channel; the user is told that the pairing did not start.
+      this._options.log?.(`[remote] the pairing could not be started: ${String(err)}`);
+      void vscode.window.showErrorMessage(
+        'Sqowe Wingman: the pairing code could not be created. The details are in the output channel.',
+      );
+      return null;
+    }
+    if (!card) {
+      void vscode.window.showErrorMessage(
+        'Sqowe Wingman: the relay refused the pairing channel. The details are in the output channel.',
+      );
+    }
+    return card;
+  }
+
+  /**
+   * The device list could not be read or changed.
+   *
+   * Every failure of the store goes through here: the list is not known, and
+   * a window that goes on announcing a list it cannot vouch for would drop
+   * every paired phone — and keep a revoked one admitted.
+   */
+  private _handleStoreFailure(err: unknown): void {
+    this._options.log?.(`[remote] the paired phones could not be read: ${String(err)}`);
+    this._suspendForDeviceList();
+  }
+
+  /**
+   * "Last seen" could not be recorded.
+   *
+   * A timestamp is not a reason to stop Remote Control: the write may simply
+   * have waited too long for another window's lock, and the list itself is
+   * still known. Only when the failure left the list **unknown** is it read
+   * again — and only a read that fails as well stops Remote Control, as any
+   * other failure to read the list does.
+   */
+  private _onTouchFailed(err: unknown): void {
+    this._options.log?.(
+      `[remote] when the phone was last seen could not be recorded: ${String(err)}`,
+    );
+    if (!this._devices.unavailable) return;
+    void this._devices.reload().catch((reloadErr) => {
+      this._handleStoreFailure(reloadErr);
+    });
+  }
+
+  /**
+   * Stop, because the paired phones could not be read.
+   *
+   * The window must not go on announcing a list it no longer knows: a phone
+   * that was revoked would stay admitted. Remote Control stays stopped until
+   * it is started again — by the user, or by a settings change while it is
+   * still wanted — and every start reads the list afresh.
+   */
+  private _suspendForDeviceList(notify = true): void {
+    // A start that is **pending** is cancelled as well: it would announce
+    // the list this window no longer knows — a revoked phone, or a phone
+    // that was never paired.
+    this._generation += 1;
+    const hadSession = this._session !== undefined;
+    // The session is **disposed**, not merely forgotten: its socket and its
+    // timers would otherwise stay alive, and the old session would go on
+    // announcing the cached list — which is the very thing this is about.
+    this._clearSession();
+    this._connected.clear();
+    if (!hadSession) return;
+    this._statusBar.update('error', 'the paired phones could not be read');
+    if (!notify) return;
+    void vscode.window.showWarningMessage(
+      'Sqowe Wingman: the paired phones could not be read, so Remote Control was stopped. ' +
+        'The details are in the output channel.',
+    );
+  }
+
+  /**
+   * The paired phones, with when they were last seen.
+   *
+   * A phone the relay has told us about is connected *now*; the stored
+   * "last seen" is only a hint.
+   *
+   * The **key** is not part of this: it belongs to the store and to the
+   * pairing, and the management list has no use for it.
+   */
+  public async listDevices(): Promise<RemoteDeviceInfo[]> {
+    const devices = await this._devices.list();
+    return devices.map((d) => ({
+      id: d.id,
+      name: d.name,
+      pairedAt: d.pairedAt,
+      ...(d.lastSeen !== undefined ? { lastSeen: d.lastSeen } : {}),
+      connected: this._connected.has(d.id),
+    }));
+  }
+
+  /**
+   * Revoke a phone.
+   *
+   * Its key is deleted, so its next handshake fails, and the device list is
+   * announced again — the relay closes the phone's connection at once when it
+   * is dropped from the list.
+   */
+  public async revokeDevice(id: string): Promise<boolean> {
+    let removed: boolean;
+    try {
+      removed = await this._devices.remove(id);
+    } catch (err) {
+      // The list is not known any more: Remote Control stops rather than
+      // announcing a list it cannot vouch for. The caller reports the
+      // failure, so the suspension itself is quiet.
+      this._options.log?.(`[remote] the phone could not be revoked: ${String(err)}`);
+      this._suspendForDeviceList(false);
+      throw err;
+    }
+    if (!removed) return false;
+    this._connected.delete(id);
+    this._statusBar.update(this.state, undefined, this.connectedCount);
+    // The list is announced by the store's change subscription — the same
+    // way an addition is, and the same way another window's change is.
+    return true;
+  }
+
   /** Drop the session, whatever state it is in. */
   private _clearSession(): void {
     const session = this._session;
     this._session = undefined;
     this._startedWithUrl = '';
+    this._connected.clear();
+    if (this._pairing) {
+      this._pairing.dispose();
+      this._pairing = undefined;
+    }
     if (session) {
       try {
         session.dispose();
@@ -357,6 +724,13 @@ export class RemoteManager implements vscode.Disposable {
     try {
       if (!settings.enabled) {
         this.stop();
+        // Switched off **now** — not merely off when the window opened. The
+        // paired phones are kept, and the user is offered to forget them.
+        if (previous?.enabled === true) {
+          void this._offerToForget().catch((err) => {
+            this._options.log?.(`[remote] forgetting the paired phones failed: ${String(err)}`);
+          });
+        }
         return;
       }
       // The relay's address changed: whatever is running — or waiting to
@@ -399,6 +773,11 @@ export class RemoteManager implements vscode.Disposable {
     const session = this._session;
     this._session = undefined;
     this._startedWithUrl = '';
+    this._connected.clear();
+    if (this._pairing) {
+      this._pairing.dispose();
+      this._pairing = undefined;
+    }
     if (session) {
       try {
         session.dispose();
@@ -429,9 +808,104 @@ export class RemoteManager implements vscode.Disposable {
     showStartOutcomeNotice(startOutcomeNotice(await this.start(settings)));
   }
 
+  /**
+   * Offer to forget the paired phones — the master switch has just gone off.
+   *
+   * The phones are kept, so that turning Remote Control back on restores
+   * them; the notification offers the other choice. Every window hears the
+   * switch go off, and the offer is made **once**, in the window the user is
+   * looking at. With nothing stored there is nothing to offer.
+   */
+  private async _offerToForget(): Promise<void> {
+    if (!vscode.window.state.focused) return;
+    if (!(await this._hasRemoteData())) return;
+    const choice = await vscode.window.showInformationMessage(
+      'Sqowe Wingman: Remote Control is off. The paired phones are kept, so turning it back on ' +
+        'restores them. "Forget paired devices" removes their keys and the relay token from ' +
+        'this computer.',
+      FORGET_PAIRED_DEVICES,
+    );
+    if (choice !== FORGET_PAIRED_DEVICES) return;
+    // The notification stays until it is answered, and the switch may have
+    // gone back on in the meantime: a running Remote Control is not taken
+    // apart from under the user by an old notification.
+    if (this._intent?.enabled === true) {
+      void vscode.window.showInformationMessage(
+        'Sqowe Wingman: Remote Control is on again, so nothing was forgotten.',
+      );
+      return;
+    }
+    try {
+      const count = await this.forgetRemoteData();
+      void vscode.window.showInformationMessage(
+        count === 1
+          ? 'Sqowe Wingman: the paired phone and the relay token were forgotten.'
+          : `Sqowe Wingman: ${count} paired phones and the relay token were forgotten.`,
+      );
+    } catch (err) {
+      this._options.log?.(`[remote] the paired phones could not be forgotten: ${String(err)}`);
+      void vscode.window.showErrorMessage(
+        'Sqowe Wingman: the paired phones could not be forgotten. The details are in the output channel.',
+      );
+    }
+  }
+
+  /**
+   * Whether anything of Remote Control is stored: a paired phone, or the
+   * relay token. A list that cannot be read may hold phones, so it counts.
+   */
+  private async _hasRemoteData(): Promise<boolean> {
+    try {
+      if (await this._options.secrets.get(REMOTE_TOKEN_SECRET_KEY)) return true;
+      return (await this._devices.list()).length > 0;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Forget everything Remote Control keeps in the secret storage: every
+   * paired phone's key, the device list, and the relay token.
+   *
+   * Offered when the master switch goes off — Remote Control is not running
+   * then, so nothing is announced: the relay drops every phone anyway once
+   * no window of the machine is connected, and the next start announces the
+   * empty list. The push subscriptions and the VAPID keys join this list in
+   * the push stage.
+   *
+   * Returns how many phones were forgotten.
+   */
+  public async forgetRemoteData(): Promise<number> {
+    const count = await this._devices.clear();
+    await this._options.secrets.delete(REMOTE_TOKEN_SECRET_KEY);
+    this._options.log?.(`[remote] forgot ${count} paired phone(s) and the relay token`);
+    return count;
+  }
+
   /** The stored relay token, or an empty string. */
   public async getToken(): Promise<string> {
     return (await this._options.secrets.get(REMOTE_TOKEN_SECRET_KEY)) ?? '';
+  }
+
+  /**
+   * Tell the relay which devices are paired — and say whether it has been.
+   *
+   * The list is announced when it **changes** and not when it is read: a
+   * revocation changes the list once, and the change is noticed twice — by
+   * the store's own notification and by the secret storage's — and a pairing
+   * asks for the announcement it needs after the store has already made it.
+   * One path, and a list that was sent is not sent again.
+   *
+   * Only a list that **left** is recorded: one that could not be sent — the
+   * connection is down — is sent by the next call, or by the next
+   * connection when it opens.
+   */
+  private _announceDevices(): boolean {
+    const ids = this._devices.cachedIds().join(',');
+    if (ids === this._announcedIds) return true;
+    const sent = this._session?.announceDevices() ?? false;
+    if (sent) this._announcedIds = ids;
+    return sent;
   }
 
   /** Write a line into the output channel — for the failures the user cannot see. */
@@ -440,6 +914,8 @@ export class RemoteManager implements vscode.Disposable {
   }
 
   public dispose(): void {
+    this._secretsSubscription.dispose();
+    this._devicesSubscription.dispose();
     this.stop();
     this._statusBar.dispose();
   }

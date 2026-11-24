@@ -7,7 +7,7 @@
 
 import { create } from 'zustand';
 import type { RpcEvent } from '../../../src/agent/transport';
-import type { PiCommand, ModelState, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogOption, SessionStats } from '../../../src/shared/messages';
+import type { PiCommand, ModelState, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogOption, SessionStats, PairingCodeMessage, PairingCodeStatus } from '../../../src/shared/messages';
 import { buildMultiSelectReply } from '../../../src/shared/dialog-options';
 
 // ─── Domain types ─────────────────────────────────────────────────────────────
@@ -140,7 +140,49 @@ export interface SummaryItem {
   timestamp: number;
 }
 
-export type ChatItem = UserItem | AssistantItem | ToolRunItem | SystemItem | QuestionCardItem | SummaryItem;
+/**
+ * A pairing code — the QR code a phone scans to be paired.
+ *
+ * The host owns the attempt: it sends the matrix, and the same id again
+ * when the attempt moves on — the phone asked, the user approved, refused,
+ * or the code ran out. The card stays in the transcript: the code is part of
+ * what happened in this window.
+ *
+ * A card that is still **live** — the code can be scanned, or a phone is
+ * being paired with it — is not part of the conversation, and it survives a
+ * new session or a switch to another one: the code is still valid, and the
+ * user may be about to scan it.
+ */
+export interface PairingCardItem {
+  itemKind: 'pairing';
+  /** The pairing attempt's id. */
+  id: string;
+  /** The QR matrix — one string per row, '0' or '1'. */
+  rows: string[];
+  /** The link the QR code carries. */
+  link: string;
+  /** When the code stops being valid, epoch milliseconds. */
+  expiresAt: number;
+  /** Where the attempt stands. */
+  status: PairingCodeStatus;
+  /** The name the phone asked to be paired under, once it has asked. */
+  deviceName?: string;
+  timestamp: number;
+}
+
+/** Whether a pairing card is still live: its code can be scanned, or is in use. */
+function isLivePairingCard(item: ChatItem): item is PairingCardItem {
+  return item.itemKind === 'pairing' && (item.status === 'waiting' || item.status === 'requested');
+}
+
+export type ChatItem =
+  | UserItem
+  | AssistantItem
+  | ToolRunItem
+  | SystemItem
+  | QuestionCardItem
+  | PairingCardItem
+  | SummaryItem;
 
 // ── Restoring a stored session into ChatItems ───────────────────────
 //
@@ -372,6 +414,13 @@ interface ChatState {
 interface ChatActions {
   /** Append a user message immediately when the user presses Send. */
   addUserMessage: (text: string, imageCount?: number) => void;
+  /**
+   * Show a pairing code, or update the one already shown.
+   *
+   * The host sends the same id again as the attempt moves on, so the card is
+   * replaced in place rather than added again.
+   */
+  addPairingCard: (card: PairingCodeMessage) => void;
   /** Collapse / expand a thinking block. */
   toggleThinking: (itemId: string, blockIndex: number) => void;
   /** Set a diff error on a tool card (from host diffError message). */
@@ -744,6 +793,31 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
   claudeMemory: undefined,
   codexMemory: undefined,
 
+  // ── Pairing cards ────────────────────────────────────────────────
+
+  addPairingCard: (card: PairingCodeMessage) =>
+    set((state) => {
+      const existing = state.items.find(
+        (i) => i.itemKind === 'pairing' && i.id === card.id,
+      );
+      const next: PairingCardItem = {
+        itemKind: 'pairing',
+        id: card.id,
+        rows: [...card.rows],
+        link: card.link,
+        expiresAt: card.expiresAt,
+        status: card.status,
+        ...(card.deviceName !== undefined ? { deviceName: card.deviceName } : {}),
+        timestamp: existing && existing.itemKind === 'pairing' ? existing.timestamp : Date.now(),
+      };
+      if (!existing) return { items: [...state.items, next] };
+      // The same attempt, further along: the card is replaced in place, so
+      // the transcript does not grow a second copy of the same code.
+      return {
+        items: state.items.map((item) => (item === existing ? next : item)),
+      };
+    }),
+
   addUserMessage: (text, imageCount) =>
     set((state) => ({
       items: [
@@ -1036,7 +1110,9 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       // protocol state is cleared. Spreading `state` makes this preservation
       // explicit rather than relying on Zustand's partial-merge default.
       ...state,
-      items: [],
+      // A live pairing card is not part of the conversation: the code is
+      // still valid, and it stays on screen.
+      items: state.items.filter(isLivePairingCard),
       // The transcript was replaced: the rows the message list measured are
       // gone.
       transcriptEpoch: state.transcriptEpoch + 1,
@@ -1065,7 +1141,9 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
         }
       }
       return {
-        items,
+        // A live pairing card is not part of the conversation: it follows the
+        // restored transcript, so that a code still on offer is not lost.
+        items: [...items, ...state.items.filter(isLivePairingCard)],
         // The transcript was replaced: the rows the message list measured are
         // gone.
         transcriptEpoch: state.transcriptEpoch + 1,

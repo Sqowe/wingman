@@ -1583,3 +1583,87 @@ describe('WingmanViewProvider — question cards on webview teardown', () => {
     });
   });
 });
+
+describe('WingmanViewProvider — pairing cards', () => {
+  const CARD = {
+    type: 'pairingCode' as const,
+    id: 'pair-1',
+    rows: ['111', '101', '111'],
+    link: 'https://relay.example.com/pair#m=machine-1&s=abc',
+    expiresAt: 1_700_000_300_000,
+    status: 'waiting' as const,
+  };
+
+  it('keeps a card and re-posts it when the webview reports ready', () => {
+    // The chat panel may be closed when the pairing is begun: the code must
+    // not be lost because the webview was not listening yet.
+    const { view, sendMessage, postMessage } = makeWebviewView();
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    provider.resolveWebviewView(
+      view,
+      {} as vscode.WebviewViewResolveContext,
+      { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
+    );
+
+    provider.postPairingCode(CARD);
+    expect(postMessage).toHaveBeenCalledWith(CARD);
+
+    // The panel comes up and says it is ready.
+    postMessage.mockClear();
+    sendMessage({ type: 'ready' });
+    expect(postMessage).toHaveBeenCalledWith(CARD);
+  });
+
+  it('re-posts the latest state of an attempt, not the first one', () => {
+    const { view, sendMessage, postMessage } = makeWebviewView();
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    provider.resolveWebviewView(
+      view,
+      {} as vscode.WebviewViewResolveContext,
+      { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
+    );
+
+    provider.postPairingCode(CARD);
+    const approved = { ...CARD, status: 'approved' as const, deviceName: 'iPhone' };
+    provider.postPairingCode(approved);
+
+    postMessage.mockClear();
+    sendMessage({ type: 'ready' });
+    const cards = postMessage.mock.calls
+      .map((call) => call[0] as { type: string })
+      .filter((message) => message.type === 'pairingCode');
+    expect(cards).toHaveLength(1);
+    expect(postMessage).toHaveBeenCalledWith(approved);
+  });
+
+  it('keeps a live code when the buffer is full of finished ones', () => {
+    // The buffer is bounded. A code that can still be scanned is what it is
+    // for: the finished cards go first.
+    const { view, sendMessage, postMessage } = makeWebviewView();
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    provider.resolveWebviewView(
+      view,
+      {} as vscode.WebviewViewResolveContext,
+      { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
+    );
+
+    provider.postPairingCode(CARD); // the oldest, and still live
+    for (let i = 0; i < 30; i++) {
+      provider.postPairingCode({ ...CARD, id: `done-${i}`, status: 'expired' });
+    }
+
+    postMessage.mockClear();
+    sendMessage({ type: 'ready' });
+    const cards = postMessage.mock.calls
+      .map((call) => call[0] as { type: string; id?: string })
+      .filter((message) => message.type === 'pairingCode');
+    expect(cards).toHaveLength(20);
+    expect(cards.some((card) => card.id === CARD.id)).toBe(true);
+    // The newest finished cards are the ones kept.
+    expect(cards.some((card) => card.id === 'done-29')).toBe(true);
+    expect(cards.some((card) => card.id === 'done-0')).toBe(false);
+  });
+});

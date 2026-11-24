@@ -1396,3 +1396,67 @@ describe('store.setSessionStatsSettled', () => {
     expect(last?.itemKind).toBe('user');
   });
 });
+
+describe('pairing cards', () => {
+  const CODE = {
+    type: 'pairingCode' as const,
+    id: 'pair-1',
+    rows: ['111', '101', '111'],
+    link: 'https://relay.example.com/pair#m=machine-1&s=abc',
+    expiresAt: 1_700_000_300_000,
+    status: 'waiting' as const,
+  };
+
+  it('adds a pairing card to the transcript', () => {
+    useChatStore.getState().addPairingCard(CODE);
+    const cards = items().filter((i) => i.itemKind === 'pairing');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ id: 'pair-1', status: 'waiting' });
+  });
+
+  it('replaces the card in place when the attempt moves on', () => {
+    useChatStore.getState().addPairingCard(CODE);
+    useChatStore.getState().addPairingCard({ ...CODE, status: 'approved', deviceName: 'iPhone' });
+    const cards = items().filter((i) => i.itemKind === 'pairing');
+    // One card, not two: the code must not be shown twice.
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ status: 'approved', deviceName: 'iPhone' });
+  });
+
+  it('does not alias the host’s arrays', () => {
+    useChatStore.getState().addPairingCard(CODE);
+    const card = items().find((i) => i.itemKind === 'pairing');
+    if (!card || card.itemKind !== 'pairing') throw new Error('no card');
+    expect(card.rows).not.toBe(CODE.rows);
+    expect(card.rows).toEqual(CODE.rows);
+  });
+
+  it('keeps a live code on screen across a new session', () => {
+    // The code is still valid and the user may be about to scan it: a new
+    // session must not take it away.
+    useChatStore.getState().addUserMessage('hello');
+    useChatStore.getState().addPairingCard(CODE);
+    useChatStore.getState().addPairingCard({ ...CODE, id: 'pair-2', status: 'requested' });
+    useChatStore.getState().addPairingCard({ ...CODE, id: 'pair-3', status: 'expired' });
+    useChatStore.getState().resetSession();
+    expect(items().map((i) => i.itemKind)).toEqual(['pairing', 'pairing']);
+    expect(items().map((i) => (i.itemKind === 'pairing' ? i.id : ''))).toEqual([
+      'pair-1',
+      'pair-2',
+    ]);
+  });
+
+  it('keeps a live code after the transcript of another session', () => {
+    useChatStore.getState().addPairingCard(CODE);
+    useChatStore.getState().addPairingCard({ ...CODE, id: 'pair-3', status: 'approved' });
+    useChatStore.getState().setMessages([
+      { role: 'user', content: [{ type: 'text', text: 'from the other session' }], timestamp: 1 },
+    ]);
+    const kinds = items().map((i) => i.itemKind);
+    // The restored conversation first, the live code after it; a finished
+    // card belonged to the conversation that was replaced.
+    expect(kinds[kinds.length - 1]).toBe('pairing');
+    expect(items().filter((i) => i.itemKind === 'pairing')).toHaveLength(1);
+    expect(kinds).toContain('user');
+  });
+});

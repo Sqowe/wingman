@@ -249,6 +249,38 @@ describe('RemoteSession — reconnecting', () => {
   });
 });
 
+describe('RemoteSession — pairing channels', () => {
+  it('does not announce a pairing channel again on the next connection', async () => {
+    // The relay forgets a window's pairing channels with the connection that
+    // announced them, and tells a phone looking for one that the code is
+    // gone. Announcing it again would show the user a code the phone was
+    // told is dead — the pairing ends its attempts instead.
+    relay = await MockRelay.start({ token: TOKEN });
+    const { session, states } = makeSession({ relayUrl: relay.httpBaseUrl });
+    session.start();
+    await waitUntil(() => states.includes('online'), 'the first connection');
+    expect(session.openPairingChannel('pair-1')).toBe(true);
+    await waitUntil(() => relay?.hasPair(MACHINE, 'pair-1') === true, 'the channel');
+
+    // The window comes back on a new connection.
+    const other = new WebSocket(relay!.hostUrl(MACHINE), {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    await new Promise<void>((resolve, reject) => {
+      other.on('open', () => resolve());
+      other.on('error', reject);
+    });
+    other.send(encodeRelayEnvelope({ op: 'open', machine: MACHINE, room: ROOM }));
+    await waitUntil(() => states.filter((s) => s === 'online').length >= 2, 'the reconnect');
+
+    // The relay forgot the channel, and the window did not announce it again.
+    expect(relay?.hasPair(MACHINE, 'pair-1')).toBe(false);
+    expect(relay?.hostOps.filter((op) => op.op === 'pairOpen')).toHaveLength(1);
+    other.close();
+    session.dispose();
+  });
+});
+
 describe('RemoteSession — stopping', () => {
   it('closes the room at the relay', async () => {
     relay = await MockRelay.start({ token: TOKEN });
@@ -387,6 +419,57 @@ describe('RemoteSession — a client that cannot even start', () => {
     expect(session.roomId).toBe(ROOM);
     session.dispose();
     await new Promise<void>((resolve) => silent.close(() => resolve()));
+  });
+});
+
+
+describe('RemoteSession — whenOnline', () => {
+  it('resolves at once when the session is already online', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const { session, states } = makeSession({ relayUrl: relay.httpBaseUrl });
+    session.start();
+    await waitUntil(() => states.includes('online'), 'the session to come online');
+    expect(await session.whenOnline(1000)).toBe(true);
+    session.dispose();
+  });
+
+  it('gives up when the session does not come online', async () => {
+    // There is no relay at that address: the session keeps trying, and the
+    // wait ends rather than hanging.
+    const { session, states } = makeSession({ relayUrl: 'https://relay.example.com' });
+    session.start();
+    expect(states).toContain('connecting');
+    const started = Date.now();
+    expect(await session.whenOnline(200)).toBe(false);
+    // The wait lasted as long as it was asked to, and not for ever.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(150);
+    session.dispose();
+  });
+
+  it('resolves at once when the session is already off', async () => {
+    const { session } = makeSession({ relayUrl: 'https://relay.example.com' });
+    session.stop();
+    // The session is over: waiting would leave the caller hanging for no
+    // reason.
+    expect(await session.whenOnline(5000)).toBe(false);
+    session.dispose();
+  });
+
+  it('resolves at once when the session has failed', async () => {
+    // The relay refuses the token: the session gives up, and a caller
+    // waiting for it is released at once.
+    relay = await MockRelay.start({ token: 'the-right-token' });
+    const { session, states } = makeSession({
+      relayUrl: relay.httpBaseUrl,
+      token: 'the-wrong-token',
+    });
+    session.start();
+    const waiting = session.whenOnline(5000);
+    await waitUntil(() => states.includes('error'), 'the session to fail');
+    expect(await waiting).toBe(false);
+    // And a call made after the failure is answered at once.
+    expect(await session.whenOnline(5000)).toBe(false);
+    session.dispose();
   });
 });
 

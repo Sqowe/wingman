@@ -37,6 +37,9 @@ export const ProgressLocation = {
 export const QuickPickItemKind = { Separator: -1, Default: 0 };
 
 export const window = {
+  // Whether this window has the focus. Tests flip it to stand in for a window
+  // the user is not looking at.
+  state: { focused: true },
   createOutputChannel: (_name: string) => ({
     appendLine: (_line: string) => {},
     dispose: () => {},

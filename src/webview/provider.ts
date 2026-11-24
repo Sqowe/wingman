@@ -12,7 +12,7 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import * as fs from 'fs';
 import type { AgentController } from '../agent/controller';
-import type { HostMessage, PiStatus, WebviewMessage, PiCommand, SessionStats, ModelState, AttachedImage, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogAnswerMessage, ImageDropReason, SendPromptMessage } from '../shared/messages';
+import type { HostMessage, PiStatus, WebviewMessage, PiCommand, SessionStats, ModelState, AttachedImage, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogAnswerMessage, ImageDropReason, SendPromptMessage, PairingCodeMessage } from '../shared/messages';
 import { MAX_PROMPT_BYTES, MAX_CLIPBOARD_BYTES, MAX_PATCH_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES_PER_PROMPT, MAX_TOTAL_IMAGE_BYTES, ALLOWED_IMAGE_MIME_TYPES, type AllowedImageMimeType } from '../shared/limits';
 import { isWithinOrEqualDir, isSameDir } from '../shared/path-guard';
 import type { RpcEvent } from '../agent/transport';
@@ -57,6 +57,16 @@ const OPEN_EXTERNAL_RATE_LIMIT_MS = 500;
  */
 const MAX_DIALOG_ANSWER_CHARS = 8_192;
 
+/**
+ * How many pairing cards the host keeps for the webview.
+ *
+ * The cards are re-posted when the webview reports ready, so that a pairing
+ * begun while the panel was closed is not lost. The buffer is bounded: a
+ * window that paired many phones over a long session must not hold every
+ * matrix it ever drew.
+ */
+const PAIRING_CARD_BUFFER = 20;
+
 export class WingmanViewProvider implements vscode.WebviewViewProvider {
   /** Must match the `id` in package.json contributes.views. */
   public static readonly viewType = 'sqoweWingman.chat';
@@ -100,6 +110,13 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   private _lastOpenExternalAt = 0;
   /** True while a prompt is in-flight — prevents concurrent sends. */
   private _promptInFlight = false;
+  /**
+   * The pairing cards, by attempt id — the latest state of each.
+   *
+   * A pairing may be begun while the chat panel is closed, or before React
+   * has mounted; the cards are re-posted when the webview reports ready.
+   */
+  private readonly _pairingCards = new Map<string, PairingCodeMessage>();
   /**
    * Question cards awaiting an answer from the webview, keyed by pi's request id.
    *
@@ -222,6 +239,11 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
             // is correct immediately after a webview reload (mid-session).
             if (this._lastStatsSettled !== undefined) {
               this._postMessage({ type: 'sessionStatsSettled', stats: this._lastStatsSettled });
+            }
+            // Re-post the pairing cards: the pairing may have been begun
+            // before the panel was ready, and the code must not be lost.
+            for (const card of this._pairingCards.values()) {
+              this._postMessage(card);
             }
             // Re-post any question card still awaiting an answer. The request id
             // is unchanged, so an answer after a webview reload still correlates
@@ -770,6 +792,41 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   private _pendingSessionMessages: unknown[] | null = null;
 
   // ─── UI protocol display methods (fire-and-forget) ────────────────────────
+
+  /**
+   * Show a pairing code in the transcript.
+   *
+   * The QR matrix is computed by the host (`src/remote/qr.ts`) and drawn by
+   * the webview: a `data:` image would mean a CSP change, and injected HTML
+   * is not allowed in the webview at all.
+   *
+   * The card is **kept**, and re-posted when the webview says it is ready:
+   * the pairing may be begun while the chat panel is closed, or before React
+   * has mounted, and the code must not be lost because of it. The latest
+   * state of each attempt is kept — the card replaces itself in the
+   * transcript when the attempt moves on.
+   */
+  public postPairingCode(card: PairingCodeMessage): void {
+    this._pairingCards.set(card.id, card);
+    // The buffer is bounded: a window that paired many phones over a long
+    // session must not hold every matrix it ever drew. A **finished** card
+    // goes first — a code that can still be scanned, or is in use, is what
+    // the buffer is for — and only when every card is live does the oldest
+    // live one go.
+    while (this._pairingCards.size > PAIRING_CARD_BUFFER) {
+      let evict: string | undefined;
+      for (const [id, buffered] of this._pairingCards) {
+        if (buffered.status !== 'waiting' && buffered.status !== 'requested') {
+          evict = id;
+          break;
+        }
+      }
+      evict ??= this._pairingCards.keys().next().value;
+      if (evict === undefined) break;
+      this._pairingCards.delete(evict);
+    }
+    this._postMessage(card);
+  }
 
   /** Called by UiProtocolBridge for setStatus — forwards to webview. */
   public postUiStatus(key: string, text: string | null): void {

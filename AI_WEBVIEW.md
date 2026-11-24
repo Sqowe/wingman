@@ -31,6 +31,17 @@ no filesystem; its only channel to the host is `postMessage`.
   delta (avoids host↔webview message storms).
 - **Virtualize** the message list for long sessions.
 
+## The pairing card
+
+The QR code a phone scans to be paired is **drawn**, not embedded: the host computes the matrix
+and the webview renders it as an SVG. A `data:` image would mean a CSP change, and injected HTML
+is not allowed in the webview at all. The matrix is plain data — one string per row — and the
+webview turns it into a single path.
+
+The code itself is black on white whatever the theme: a QR code is read by contrast, and a themed
+one would fail on a light phone screen. Everything *around* it uses the theme variables, as the
+rest of the webview does.
+
 ## State & persistence
 
 - Keep the agent event stream as data in the store and render components from it. Don't store

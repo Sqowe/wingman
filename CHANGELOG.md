@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Remote Control, stage 3b: pairing a phone
+
+The second step of **Remote Control**: a phone is paired with this computer
+by scanning a QR code, and the paired phones can be listed and revoked.
+
+- **Pair a Phone** shows a QR code in the chat panel. The code carries a
+  link whose secret lives in the fragment — the part a browser never sends
+  to a server — and it answers one request and expires after five minutes.
+  The matrix is computed by the host and drawn by the webview as an SVG: a
+  `data:` image would mean a CSP change, and injected HTML is not allowed in
+  the webview at all. The link is shown as text as well, for a phone that
+  cannot scan.
+- **VS Code asks before a phone is paired.** The approval names the phone
+  and says plainly what a paired phone may do — including allowing commands
+  to run on this computer; without it a leaked QR code would be enough. A
+  name with control characters, line breaks or text-direction marks is
+  refused, so that it cannot rearrange the dialog.
+- **The phone confirms that it has its key.** Until it does, it is not
+  paired: a page that went away after asking leaves nothing behind, because
+  the device is withdrawn again after 30 seconds without a confirmation.
+- **A code ends when the relay connection drops.** The relay forgets it with
+  the connection, and the card says so instead of counting down for a code
+  the phone was told is gone. While the approval is open, the card names the
+  phone that asked; a code that is still live stays on screen when a new
+  session starts.
+- **The device list lives in the secret storage**, shared by every window of
+  the profile, and the windows hear about each other's changes through it.
+  The relay is told the list again whenever it changes — the relay closes a
+  phone it no longer allows, so a revoked phone is disconnected at once.
+  A phone's **key** is kept in a secret of its own, so that a window writing
+  a list it read a moment ago cannot bring a revoked phone back; and the
+  windows are kept apart by a lock while they change the list.
+- **Manage Remote Devices** lists the paired phones — name, when they were
+  paired, when they were last seen, and whether they are connected now — and
+  revokes one. Revoking deletes its key, so its next handshake fails.
+- **The status-bar item** now says how many phones are connected, and
+  clicking it opens the device management.
+- **Forget paired devices.** When Remote Control is switched off, the paired
+  phones are kept, so turning it back on restores them; a notification
+  offers to remove their keys and the relay token from this computer
+  instead.
+
+The phone's own page, the question cards on both surfaces and the push
+notifications come in the following stages.
+
 ### Added — Remote Control, stage 3a: the host's connection
 
 The first step of **Remote Control** — continuing the session that is open in

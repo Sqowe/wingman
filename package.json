@@ -43,6 +43,8 @@
     "onCommand:sqoweWingman.remoteStart",
     "onCommand:sqoweWingman.remoteStop",
     "onCommand:sqoweWingman.remoteSetToken",
+    "onCommand:sqoweWingman.remotePair",
+    "onCommand:sqoweWingman.remoteDevices",
     "onView:sqoweWingman.chat",
     "onView:sqoweWingman.sessions"
   ],
@@ -185,6 +187,16 @@
         "command": "sqoweWingman.remoteSetToken",
         "category": "Sqowe Wingman",
         "title": "Set Remote Relay Token…"
+      },
+      {
+        "command": "sqoweWingman.remotePair",
+        "category": "Sqowe Wingman",
+        "title": "Pair a Phone"
+      },
+      {
+        "command": "sqoweWingman.remoteDevices",
+        "category": "Sqowe Wingman",
+        "title": "Manage Remote Devices"
       }
     ],
     "keybindings": [
@@ -211,6 +223,14 @@
         },
         {
           "command": "sqoweWingman.remoteSetToken",
+          "when": "config.sqoweWingman.remote.enabled"
+        },
+        {
+          "command": "sqoweWingman.remotePair",
+          "when": "config.sqoweWingman.remote.enabled"
+        },
+        {
+          "command": "sqoweWingman.remoteDevices",
           "when": "config.sqoweWingman.remote.enabled"
         }
       ],
@@ -402,13 +422,16 @@
   "devDependencies": {
     "@types/mocha": "^10.0.10",
     "@types/node": "^24",
+    "@types/qrcode": "^1.5.6",
     "@types/vscode": "1.82.0",
     "@types/ws": "^8.18.2",
     "@vscode/test-cli": "^0.0.11",
     "@vscode/test-electron": "^3.0.0",
     "@vscode/vsce": "4.0.0",
     "esbuild": "^0.28.1",
+    "jsqr": "^1.4.0",
     "mocha": "^11.3.0",
+    "qrcode": "^1.5.4",
     "typescript": "5.5.3",
     "vitest": "^4.1.11",
     "ws": "^8.23.0"
