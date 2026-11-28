@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { base64Encode } from './remote-crypto';
 import {
+  REMOTE_MAX_BATCH_MESSAGES,
   REMOTE_MAX_DEVICE_NAME_CHARS,
   REMOTE_MAX_PARTS,
   REMOTE_PART_BYTES,
@@ -16,6 +17,47 @@ import {
   type RemoteInnerMessage,
   type RemotePairMessage,
 } from './remote-messages';
+
+describe('the batch of host messages', () => {
+  it('accepts a batch', () => {
+    const result = parseRemoteInnerMessage({
+      t: 'hostBatch',
+      messages: [{ type: 'agentStatus' }, { type: 'agentEvent' }],
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('accepts a batch of the most messages the protocol allows', () => {
+    const messages = Array.from({ length: REMOTE_MAX_BATCH_MESSAGES }, () => ({
+      type: 'agentEvent',
+    }));
+    expect(parseRemoteInnerMessage({ t: 'hostBatch', messages }).ok).toBe(true);
+  });
+
+  it('refuses a batch of one message too many', () => {
+    const messages = Array.from({ length: REMOTE_MAX_BATCH_MESSAGES + 1 }, () => ({
+      type: 'agentEvent',
+    }));
+    const result = parseRemoteInnerMessage({ t: 'hostBatch', messages });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toContain('too many');
+  });
+
+  it('refuses a batch that is not a list', () => {
+    expect(parseRemoteInnerMessage({ t: 'hostBatch', messages: 'nope' }).ok).toBe(false);
+    expect(parseRemoteInnerMessage({ t: 'hostBatch' }).ok).toBe(false);
+  });
+
+  it('refuses a batch with a message that is not an object', () => {
+    expect(parseRemoteInnerMessage({ t: 'hostBatch', messages: ['nope'] }).ok).toBe(false);
+    expect(parseRemoteInnerMessage({ t: 'hostBatch', messages: [null] }).ok).toBe(false);
+  });
+
+  it('refuses a batch with a message that has no type', () => {
+    expect(parseRemoteInnerMessage({ t: 'hostBatch', messages: [{ nope: 1 }] }).ok).toBe(false);
+    expect(parseRemoteInnerMessage({ t: 'hostBatch', messages: [{ type: 42 }] }).ok).toBe(false);
+  });
+});
 
 describe('parseRemoteInnerMessage', () => {
   it('accepts a hello', () => {

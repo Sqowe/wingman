@@ -84,6 +84,14 @@ export const REMOTE_MAX_PART_ID_CHARS = 64;
 export const REMOTE_MAX_DEVICE_NAME_CHARS = 64;
 
 /**
+ * The most messages one batch may carry.
+ *
+ * The host never builds a batch with more: a batch that is too big is
+ * **split**, never truncated (§6.2).
+ */
+export const REMOTE_MAX_BATCH_MESSAGES = 10_000;
+
+/**
  * The characters a device name may not carry.
  *
  * The name is the phone's own word about itself, and VS Code shows it in the
@@ -335,6 +343,23 @@ export interface RemoteClientPayload {
   message: unknown;
 }
 
+/**
+ * Several host messages in one frame.
+ *
+ * The webview gets every event as it arrives; a phone gets them in one
+ * frame about every 50 ms — a phone on a mobile connection cannot use a
+ * frame per delta, and every frame is counted against the relay's request
+ * allowance (design doc §6.2, §5.5).
+ *
+ * The messages are the host's own, unchanged: each one is a `HostMessage`
+ * with its `type`, exactly as the webview would have received it.
+ */
+export interface RemoteHostBatch {
+  t: 'hostBatch';
+  /** The host messages, in order. */
+  messages: unknown[];
+}
+
 /** Every message that travels inside a device's encrypted session. */
 export type RemoteInnerMessage =
   | RemoteHello
@@ -348,6 +373,7 @@ export type RemoteInnerMessage =
   | RemoteVersionNotice
   | RemoteDeviceRevoked
   | RemoteHostPayload
+  | RemoteHostBatch
   | RemoteClientPayload;
 
 // ─── Pairing messages ────────────────────────────────────────────────────────
@@ -616,6 +642,26 @@ export function parseRemoteInnerMessage(raw: unknown): RemoteInnerParseResult {
         return { ok: false, reason: 'hostMessage: message has no type' };
       }
       return { ok: true, message: { t, message: raw['message'] } };
+
+    case 'hostBatch': {
+      // The payload is opaque here, like the single message's: the consumer
+      // validates the messages themselves.
+      if (!Array.isArray(raw['messages'])) {
+        return { ok: false, reason: 'hostBatch: invalid messages' };
+      }
+      if (raw['messages'].length > REMOTE_MAX_BATCH_MESSAGES) {
+        return { ok: false, reason: 'hostBatch: too many messages' };
+      }
+      for (const message of raw['messages']) {
+        if (!isPlainObject(message)) {
+          return { ok: false, reason: 'hostBatch: a message is not an object' };
+        }
+        if (typeof message['type'] !== 'string') {
+          return { ok: false, reason: 'hostBatch: a message has no type' };
+        }
+      }
+      return { ok: true, message: { t, messages: raw['messages'] } };
+    }
 
     case 'clientMessage':
       if (!isPlainObject(raw['message'])) {
