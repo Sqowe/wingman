@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Remote Control, stage 3c: the phones' side of the session
+
+The third step of **Remote Control**: the window that is open in VS Code now
+has a second window onto it — the phone — and the two see the same
+conversation.
+
+- **The phone gets the conversation, and only the conversation.** Every
+  message the host sends is filtered on its way out: a phone reads the
+  transcript, the agent's status and the questions, and nothing that acts
+  on the computer — no file, no folder, no diff, no clipboard, no new
+  session. The list lives in one place and both ends use it, so the two
+  cannot drift apart.
+- **The phone's copy of the stream is its own.** The events are collected
+  and sent in one frame about every 50 ms — a phone on a mobile connection
+  cannot use a frame per delta, and every frame is counted against the
+  relay's request allowance. A tool's output that is too long is cut for
+  the phone, and the cut is said in the output itself; the full text stays
+  in VS Code. How much of it the phone gets is a setting.
+- **A phone that joins late is filled in.** It asks for the room it has
+  opened and gets the session's status, the transcript, the events of the
+  turn that is running right now — the answer being streamed is not in the
+  transcript yet — and the questions that are still open.
+- **The first answer wins.** A question answered on the phone is withdrawn
+  from the panel, with a note saying where it was answered; a question
+  answered in the panel is withdrawn from the phone. The DialogBroker, which
+  makes both surfaces first-class, comes with the next stage.
+- **A revoked phone is told so before the relay is told the new list** —
+  the relay closes the phone's connection the moment the list arrives, and
+  delivers what was sent before it first.
+- **The phone page's UI is the extension's own.** The extension delivers it
+  through the encrypted channel, so a phone always runs the UI of the
+  installed extension — a self-hosted relay can never serve a stale app.
+- **The cap holds everywhere.** A tool's output is cut for the phone in
+  every place it travels — the tool's own events, the tool result message,
+  the end of a turn and of a run, the transcript — and an edit's diff, a
+  prompt's images and the provider's signatures stay on the computer. A
+  very long transcript is shortened from the start, and the phone is told
+  how many earlier messages are in VS Code.
+- **A phone that joins in the middle of a tool run** sees one card for it,
+  and the Stop button while the agent works.
+- **The answer to a prompt goes to the surface that sent it**: a prompt
+  refused on the phone does not show an error in the panel, nor a warning on
+  the computer.
+- **The phones do not wait for the panel**: the session's status, the
+  model and a withdrawn question reach them whether the panel is open or not.
+
+The phone's own page, the question cards on both surfaces and the push
+notifications come in the following stages.
+
 ### Added — Remote Control, stage 3b: pairing a phone
 
 The second step of **Remote Control**: a phone is paired with this computer

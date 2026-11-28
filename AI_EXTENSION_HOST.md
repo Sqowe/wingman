@@ -122,9 +122,20 @@ is a copy of it, kept in step by hand (the two repositories cannot import each o
 - **The modules.** `relay-client.ts` speaks the outer envelope over one socket and reports what
   happened; `remote-session.ts` owns the room, the backoff and the policy — which failures are
   retried and which are not; `remote-manager.ts` owns the window's session, the token and the
-  status-bar item; `machine-id.ts` owns the id every window of a profile shares; `settings.ts`
-  owns the reading and the normalisation of the `sqoweWingman.remote.*` settings. A module does one
-  thing, and the *policy* lives above the *transport*.
+  status-bar item; `machine-id.ts` owns the id every window of a profile shares;
+  `settings.ts` owns the reading and the normalisation of the `sqoweWingman.remote.*` settings;
+  `view-hub.ts` owns the **phones'** side — the fan-out, the allow-lists, the batching and the
+  catch-up; `device-session.ts` owns the crypto of one phone's session; `catchup-buffer.ts` owns
+  the events of the turn that is running; `ui-bundle.ts` owns the phone page's UI. A module does
+  one thing, and the *policy* lives above the *transport*.
+- **The allow-list is shared, and it is the whole of the phone's narrowness.** What a phone may
+  see and what it may say live in `src/shared/remote-allow-list.ts` — in `src/shared/`, so that
+  the host and the phone use the same one. Everything that is not on the list is dropped and
+  logged; a message that acts on the computer never reaches a phone.
+- **The phone's stream is the phone's own.** The events are batched into one frame about every
+  50 ms, and a tool's output is cut for the phone — the cut is marked in the text, and the full
+  output stays in VS Code. A frame that would not fit is **split**, never truncated: a truncated
+  frame is a corrupt frame.
 - **The master switch is off by default, and it is absolute.** With
   `sqoweWingman.remote.enabled` off, no code in `src/remote/` runs: no connection, no command, no
   status-bar item. The settings of the feature are **application-scoped**, so a repository's

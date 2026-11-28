@@ -27,6 +27,61 @@ import { WingmanViewProvider } from './provider';
 import type { AgentController } from '../agent/controller';
 import type { UiDialogMessage } from '../shared/messages';
 import { MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES } from '../shared/limits';
+import { webcrypto } from 'node:crypto';
+import { ViewHub, type PhoneSession } from '../remote/view-hub';
+import type { DeviceStore } from '../remote/device-store';
+import type { DeviceSessionOptions } from '../remote/device-session';
+import { base64Encode, type RemoteCrypto } from '../shared/remote-crypto';
+import type { HostMessage } from '../shared/messages';
+import type { RemoteInnerMessage } from '../shared/remote-messages';
+
+/**
+ * A phone's session, without a socket.
+ *
+ * The provider's side of the phone's channel is the hub; the hub's side of
+ * a phone is a session. This one records what the phone was sent.
+ */
+class FakePhoneSession implements PhoneSession {
+  public established = true;
+  public readonly sent: RemoteInnerMessage[] = [];
+  public greeted = false;
+
+  constructor(private readonly _options: DeviceSessionOptions) {}
+
+  /** The phone greets the host. */
+  public greet(): void {
+    this.greeted = true;
+  }
+
+  public async onFrame(_ct: string): Promise<void> {
+    // Nothing to open: the test does not play the crypto.
+  }
+
+  public async send(message: RemoteInnerMessage): Promise<boolean> {
+    if (!this.greeted && message.t === 'hostBatch') return false;
+    if (!this.greeted && message.t === 'hostMessage') {
+      const payload = message.message as { type?: unknown } | undefined;
+      if (payload?.type !== 'uiDialog') return false;
+    }
+    this.sent.push(message);
+    return true;
+  }
+
+  public close(_reason: string): void {
+    // Nothing to close.
+  }
+
+  public reset(): void {
+    // The cards that waited for a greeting are gone.
+  }
+
+  /** The host messages the phone was sent. */
+  public messages(): HostMessage[] {
+    return this.sent
+      .filter((m): m is Extract<RemoteInnerMessage, { t: 'hostMessage' }> => m.t === 'hostMessage')
+      .map((m) => m.message as HostMessage);
+  }
+}
 
 // ─── Helpers: flush microtask queue ──────────────────────────────────────────
 
@@ -78,6 +133,7 @@ function makeController(opts?: { abortShouldThrow?: boolean }) {
     sendPrompt: vi.fn(async (_text: string) => {}),
     sendCommand: vi.fn(async () => ({ type: 'response' as const, success: true })),
     getCommands: vi.fn(async () => {}),
+    fetchSessionMessages: vi.fn(async () => [{ role: 'user', content: 'hello' }]),
   };
 }
 
@@ -722,6 +778,7 @@ describe('WingmanViewProvider — webview diagnostics', () => {
         sendPrompt: vi.fn(async () => {}),
         sendCommand: vi.fn(async () => ({ type: 'response' as const, success: true })),
         getCommands: vi.fn(async () => {}),
+        fetchSessionMessages: vi.fn(async () => []),
       },
     };
   }
@@ -1665,5 +1722,362 @@ describe('WingmanViewProvider — pairing cards', () => {
     // The newest finished cards are the ones kept.
     expect(cards.some((card) => card.id === 'done-29')).toBe(true);
     expect(cards.some((card) => card.id === 'done-0')).toBe(false);
+  });
+});
+
+// ─── The phone's side ─────────────────────────────────────────────────────────
+
+describe('WingmanViewProvider — a message from a phone', () => {
+  it('sends the prompt the phone typed', async () => {
+    const { provider, controller } = resolveProvider();
+    provider.handleRemoteClientMessage('device-1', { type: 'sendPrompt', text: 'hello' });
+    await flushMicrotasks();
+    expect(controller.sendPrompt).toHaveBeenCalledWith('hello', undefined);
+  });
+
+  it('stops the agent when the phone says so', async () => {
+    const { provider, controller } = resolveProvider();
+    provider.handleRemoteClientMessage('device-1', { type: 'abortTurn' });
+    await flushMicrotasks();
+    expect(controller.sendAbort).toHaveBeenCalled();
+  });
+
+  it('drops a message it does not know', () => {
+    const { provider, controller } = resolveProvider();
+    provider.handleRemoteClientMessage('device-1', { type: 'nonsense' });
+    expect(controller.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('settles the question when the phone answers it', async () => {
+    const { provider, postMessage } = resolveProvider();
+    const pending = provider.postUiDialog({
+      type: 'uiDialog',
+      id: 'req-1',
+      kind: 'select',
+      question: 'Allow?',
+      options: [],
+    });
+    provider.handleRemoteClientMessage('device-1', {
+      type: 'uiDialogAnswer',
+      id: 'req-1',
+      value: 'yes',
+    });
+    expect(await pending).toEqual({ type: 'uiDialogAnswer', id: 'req-1', value: 'yes' });
+    // The card in the panel is withdrawn: the question was answered on the
+    // phone, and the panel must not offer it again.
+    const cancels = postMessage.mock.calls
+      .map((call) => call[0] as { type: string; id?: string; reason?: string })
+      .filter((message) => message.type === 'uiDialogCancel');
+    expect(cancels).toEqual([
+      { type: 'uiDialogCancel', id: 'req-1', reason: 'answeredElsewhere' },
+    ]);
+  });
+
+  it('ignores an answer for a question that is not open', () => {
+    const { provider } = resolveProvider();
+    expect(() =>
+      provider.handleRemoteClientMessage('device-1', {
+        type: 'uiDialogAnswer',
+        id: 'nothing',
+        value: 'yes',
+      }),
+    ).not.toThrow();
+  });
+
+  it('gives a phone the status, the transcript and the open questions', async () => {
+    const { provider } = resolveProvider();
+    provider.setPiStatus({ kind: 'found', version: '1.5.2', path: '/pi' });
+    provider.postUiDialog({
+      type: 'uiDialog',
+      id: 'req-1',
+      kind: 'select',
+      question: 'Allow?',
+      options: [],
+    });
+    expect(provider.catchupStatus().map((message) => message.type)).toEqual(['piStatus']);
+    expect(await provider.catchupMessages()).toEqual([{ role: 'user', content: 'hello' }]);
+    expect(provider.catchupDialogs().map((message) => (message as UiDialogMessage).id)).toEqual([
+      'req-1',
+    ]);
+  });
+
+  it('posts the host\'s messages to the phones as well as to the panel', () => {
+    const { provider, postMessage } = resolveProvider();
+    const channel = { post: vi.fn(), postTo: vi.fn(), agentEvent: vi.fn(), withdrawDialog: vi.fn(), resetSession: vi.fn() };
+    provider.setPhoneChannel(channel);
+    provider.postModelState({
+      modelId: 'test',
+      modelName: 'TestModel',
+      provider: 'test',
+      thinkingLevel: null,
+      supportsImages: true,
+    });
+    expect(channel.post).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenCalled();
+  });
+
+  it('gives a phone the extension-UI state, even after the panel is ready', () => {
+    const { provider, sendMessage } = resolveProvider();
+    provider.postUiStatus('a-key', 'a text');
+    provider.postUiTitle('a title');
+    // The panel opens: its replay buffers are cleared, and the state itself
+    // is not — a phone that joins later is shown the state (§6.3).
+    sendMessage({ type: 'ready' });
+    const status = provider.catchupStatus();
+    expect(status.map((m) => m.type)).toContain('uiStatus');
+    expect(status.map((m) => m.type)).toContain('uiTitle');
+    const uiStatus = status.find((m) => m.type === 'uiStatus') as
+      | { type: 'uiStatus'; key: string; text: string | null }
+      | undefined;
+    expect(uiStatus?.key).toBe('a-key');
+    expect(uiStatus?.text).toBe('a text');
+  });
+
+  it('forgets the extension-UI state when the session is replaced', () => {
+    const { provider } = resolveProvider();
+    provider.postUiStatus('a-key', 'a text');
+    provider.postSessionReset();
+    expect(provider.catchupStatus().map((m) => m.type)).not.toContain('uiStatus');
+  });
+
+  it('gives the phones the pi events, batched by the hub', () => {
+    const { provider } = resolveProvider();
+    const channel = { post: vi.fn(), postTo: vi.fn(), agentEvent: vi.fn(), withdrawDialog: vi.fn(), resetSession: vi.fn() };
+    provider.setPhoneChannel(channel);
+    provider.postAgentEvent({ type: 'message_update' } as never);
+    expect(channel.agentEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('WingmanViewProvider — the panel and the phones', () => {
+  /** A provider whose panel has not said `ready` yet. */
+  function resolveWithoutReady(): {
+    provider: WingmanViewProvider;
+    sendMessage: (msg: unknown) => void;
+    channel: {
+      post: ReturnType<typeof vi.fn>;
+      agentEvent: ReturnType<typeof vi.fn>;
+      withdrawDialog: ReturnType<typeof vi.fn>;
+      resetSession: ReturnType<typeof vi.fn>;
+    };
+  } {
+    const { view, sendMessage } = makeWebviewView();
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    const channel = { post: vi.fn(), postTo: vi.fn(), agentEvent: vi.fn(), withdrawDialog: vi.fn(), resetSession: vi.fn() };
+    provider.setPhoneChannel(channel);
+    provider.resolveWebviewView(
+      view,
+      {} as vscode.WebviewViewResolveContext,
+      { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
+    );
+    return { provider, sendMessage, channel };
+  }
+
+  it('gives the phones the UI state even when the panel is not open', () => {
+    const { provider, channel } = resolveWithoutReady();
+    provider.postUiStatus('a-key', 'a text');
+    provider.postUiTitle('a title');
+    expect(channel.post).toHaveBeenCalledWith({ type: 'uiStatus', key: 'a-key', text: 'a text' });
+    expect(channel.post).toHaveBeenCalledWith({ type: 'uiTitle', title: 'a title' });
+  });
+
+  it('does not replay the panel\'s state to the phones', () => {
+    const { provider, sendMessage, channel } = resolveWithoutReady();
+    provider.postUiStatus('a-key', 'a text');
+    channel.post.mockClear();
+    // The panel opens: what it missed is replayed to the panel alone — the
+    // phones already have it, and a phone that was not there gets it from
+    // the catch-up.
+    sendMessage({ type: 'ready' });
+    expect(channel.post).not.toHaveBeenCalled();
+  });
+
+  it('tells the phones of a replaced session once, through the hub\'s reset', () => {
+    // The hub's reset tells every phone; the panel's own copy must not go
+    // to the phones a second time.
+    const { provider, sendMessage, channel } = resolveWithoutReady();
+    sendMessage({ type: 'ready' });
+    channel.post.mockClear();
+    provider.postSessionReset();
+    expect(channel.resetSession).toHaveBeenCalledTimes(1);
+    expect(channel.post).not.toHaveBeenCalledWith({ type: 'sessionReset' });
+  });
+
+  it('tells the phones of a replaced session when the panel is not open', () => {
+    const { provider, channel } = resolveWithoutReady();
+    provider.postSessionReset();
+    expect(channel.resetSession).toHaveBeenCalledTimes(1);
+    expect(channel.post).not.toHaveBeenCalledWith({ type: 'sessionReset' });
+  });
+});
+
+describe('WingmanViewProvider — the phones and a replaced session', () => {
+  it('tells a live phone that the session was replaced, and catches it up again', async () => {
+    // The whole path: the provider tells the hub that the session was
+    // replaced, the hub tells the phone, and the phone — which asks for the
+    // catch-up again — is given the new transcript.
+    const { view, sendMessage } = makeWebviewView();
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    const sessions = new Map<string, FakePhoneSession>();
+    const hub = new ViewHub({
+      crypto: webcrypto as unknown as RemoteCrypto,
+      room: 'room-1',
+      version: '0.4.7',
+      devices: {
+        list: async () => [
+          { id: 'device-1', name: 'a phone', pairedAt: 0, key: base64Encode(new Uint8Array(32).fill(7)) },
+        ],
+      } as unknown as DeviceStore,
+      send: () => true,
+      bridge: {
+        catchupStatus: () => [],
+        catchupMessages: async () => [{ role: 'user', content: 'the new session' }],
+        catchupDialogs: () => [],
+        handleRemoteClientMessage: () => undefined,
+        setPhoneChannel: () => undefined,
+      },
+      sessionFactory: (options) => {
+        const session = new FakePhoneSession(options);
+        sessions.set(options.deviceId, session);
+        return session;
+      },
+    });
+    provider.setPhoneChannel(hub);
+    provider.resolveWebviewView(
+      view,
+      {} as vscode.WebviewViewResolveContext,
+      { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
+    );
+    sendMessage({ type: 'ready' });
+
+    // The phone connects and is caught up.
+    await hub.onFrame('device-1', 'x');
+    const session = sessions.get('device-1');
+    session?.greet();
+    await hub.catchup('device-1');
+    expect(session?.messages().map((m) => m.type)).toContain('sessionMessages');
+
+    // The session is replaced.
+    provider.postSessionReset();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The phone is told — once: it knows that it has to ask for the
+    // catch-up again, and asks only once.
+    expect(session?.messages().filter((m) => m.type === 'sessionReset')).toHaveLength(1);
+
+    // And it is caught up again — with the new transcript.
+    session?.sent.splice(0);
+    await hub.catchup('device-1');
+    const transcripts = session?.messages().filter((m) => m.type === 'sessionMessages') ?? [];
+    expect(transcripts.length).toBe(1);
+    expect((transcripts[0] as { messages: unknown[] }).messages).toEqual([
+      { role: 'user', content: 'the new session' },
+    ]);
+  });
+});
+
+// ─── The audit of stage 3c ────────────────────────────────────────────────────
+
+describe('WingmanViewProvider — each surface its own answer', () => {
+  function withChannel() {
+    const resolved = resolveProvider();
+    const channel = {
+      post: vi.fn(),
+      postTo: vi.fn(),
+      agentEvent: vi.fn(),
+      withdrawDialog: vi.fn(),
+      resetSession: vi.fn(),
+    };
+    resolved.provider.setPhoneChannel(channel);
+    resolved.postMessage.mockClear();
+    return { ...resolved, channel };
+  }
+
+  /** The messages of a type the panel was posted. */
+  function panelMessages(postMessage: ReturnType<typeof vi.fn>, type: string): unknown[] {
+    return postMessage.mock.calls.map((call) => call[0] as { type: string }).filter((m) => m.type === type);
+  }
+
+  it('answers a phone\'s prompt on that phone alone', async () => {
+    const { provider, controller, channel, postMessage } = withChannel();
+    provider.handleRemoteClientMessage('device-1', { type: 'sendPrompt', text: 'hello' });
+    await flushMicrotasks();
+    expect(controller.sendPrompt).toHaveBeenCalledWith('hello', undefined);
+    expect(channel.postTo).toHaveBeenCalledWith('device-1', expect.objectContaining({ type: 'promptAccepted' }));
+    // The panel is not told about a prompt it did not send.
+    expect(panelMessages(postMessage, 'promptAccepted')).toHaveLength(0);
+    expect(channel.post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'promptAccepted' }));
+  });
+
+  it('refuses a phone\'s prompt on that phone, with no warning on the computer', async () => {
+    const { provider, controller, channel, postMessage } = withChannel();
+    controller.isStreaming = true;
+    const warning = vi.spyOn(vscode.window, 'showWarningMessage');
+    provider.handleRemoteClientMessage('device-1', { type: 'sendPrompt', text: 'hello' });
+    await flushMicrotasks();
+    expect(channel.postTo).toHaveBeenCalledWith('device-1', { type: 'promptRejected', reason: 'busy' });
+    expect(panelMessages(postMessage, 'promptRejected')).toHaveLength(0);
+    expect(warning).not.toHaveBeenCalled();
+    warning.mockRestore();
+  });
+
+  it('answers the panel\'s prompt in the panel alone', async () => {
+    const { sendMessage, channel, postMessage } = withChannel();
+    sendMessage({ type: 'sendPrompt', text: 'hello' });
+    await flushMicrotasks();
+    expect(panelMessages(postMessage, 'promptAccepted')).toHaveLength(1);
+    expect(channel.post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'promptAccepted' }));
+    expect(channel.postTo).not.toHaveBeenCalled();
+  });
+
+  it('gives the phones the session\'s status while the panel is closed', () => {
+    const { view } = makeWebviewView();
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    const channel = { post: vi.fn(), postTo: vi.fn(), agentEvent: vi.fn(), withdrawDialog: vi.fn(), resetSession: vi.fn() };
+    provider.setPhoneChannel(channel);
+    provider.resolveWebviewView(
+      view,
+      {} as vscode.WebviewViewResolveContext,
+      { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
+    );
+    // The panel has not said `ready`.
+    provider.setPiStatus({ kind: 'found', version: '1.6.0', path: '/pi' });
+    provider.postAgentStatus({ running: false, reason: 'pi exited' });
+    provider.postModelState({ modelId: 'm', modelName: 'M', provider: 'p', thinkingLevel: null, supportsImages: false });
+    provider.postChatConfig(true);
+    const types = channel.post.mock.calls.map((call) => (call[0] as { type: string }).type);
+    expect(types).toEqual(['piStatus', 'agentStatus', 'modelState', 'chatConfig']);
+  });
+
+  it('withdraws a card from the phones when it times out, panel or no panel', () => {
+    const { provider, channel } = withChannel();
+    void provider.postUiDialog({ type: 'uiDialog', id: 'req-1', kind: 'select', question: 'Allow?', options: [] });
+    channel.post.mockClear();
+    provider.cancelPendingDialog('req-1', 'timeout');
+    expect(channel.post).toHaveBeenCalledWith({ type: 'uiDialogCancel', id: 'req-1', reason: 'timeout' });
+  });
+
+  it('withdraws the phones\' cards when the panel that would answer them goes', () => {
+    const { view, sendMessage } = makeWebviewView();
+    let dispose: (() => void) | undefined;
+    (view as unknown as { onDidDispose: (cb: () => void) => unknown }).onDidDispose = (cb) => {
+      dispose = cb;
+      return new vscode.Disposable(() => {});
+    };
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    const channel = { post: vi.fn(), postTo: vi.fn(), agentEvent: vi.fn(), withdrawDialog: vi.fn(), resetSession: vi.fn() };
+    provider.setPhoneChannel(channel);
+    provider.resolveWebviewView(
+      view,
+      {} as vscode.WebviewViewResolveContext,
+      { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
+    );
+    sendMessage({ type: 'ready' });
+    void provider.postUiDialog({ type: 'uiDialog', id: 'req-1', kind: 'select', question: 'Allow?', options: [] });
+    dispose?.();
+    expect(channel.withdrawDialog).toHaveBeenCalledWith('req-1', undefined, 'answeredElsewhere');
   });
 });

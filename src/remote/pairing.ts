@@ -162,11 +162,12 @@ export interface PairingOptions {
   /** The paired devices. */
   store: DeviceStore;
   /**
-   * Announce the device list to the relay — after a phone has been paired.
+   * Announce the device list to the relay, and say whether it went.
    *
-   * The result matters: the relay refuses a device it has not been told
-   * about, so a pairing whose announcement failed would leave the phone with
-   * a key it cannot use.
+   * The result matters, and it is **awaited**: the relay refuses a device it
+   * has not been told about, so the pairing may not report a phone as paired
+   * before the relay has the list — a pairing whose announcement failed
+   * would leave the phone with a key it cannot use (§5.2).
    */
   announceDevices: () => boolean | Promise<boolean>;
   /** Open a pairing channel at the relay. */

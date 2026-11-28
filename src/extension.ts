@@ -9,7 +9,9 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
+import { webcrypto } from 'node:crypto';
 import { WingmanViewProvider } from './webview/provider';
 import { AgentController } from './agent/controller';
 import { locatePi } from './agent/pi-locator';
@@ -21,6 +23,8 @@ import { registerSessions } from './sessions';
 import { promptForTrust, registerTrustCommands } from './trust/trust-commands';
 import { RemoteManager } from './remote/remote-manager';
 import { readRemoteSettings } from './remote/settings-host';
+import { RemoteUiBundleProvider } from './remote/ui-bundle';
+import type { RemoteCrypto } from './shared/remote-crypto';
 import { setRemoteRelayToken, startRemoteControl, stopRemoteControl, pairPhone, manageRemoteDevices } from './commands/remote';
 import type { DialogStyle } from './ui-protocol/bridge';
 import type { PiStatus } from './shared/messages';
@@ -263,6 +267,20 @@ export function activate(context: vscode.ExtensionContext): void {
     secrets: context.secrets,
     log: (line) => controller.outputChannel.appendLine(line),
     showPairingCode: (card) => provider.postPairingCode(card),
+    // The provider is the host's half of the phone's channel: it answers a
+    // phone's messages, and it knows the session's status, its transcript
+    // and the questions that are still open (§6.2, §6.3).
+    bridge: provider,
+    // The phone page's UI — the bundle the extension delivers to the phone
+    // through the encrypted channel (§8.1).
+    ui: new RemoteUiBundleProvider({
+      dir: path.join(context.extensionUri.fsPath, 'dist', 'remote'),
+      version: String(context.extension.packageJSON?.version ?? ''),
+      crypto: webcrypto as unknown as RemoteCrypto,
+      log: (line) => controller.outputChannel.appendLine(line),
+    }),
+    version: String(context.extension.packageJSON?.version ?? ''),
+    activeFolder: () => controller.activeFolderPath,
   });
   context.subscriptions.push(remoteManager);
 
@@ -288,6 +306,11 @@ export function activate(context: vscode.ExtensionContext): void {
         // window at once — each window watches the setting itself, and
         // closing its own connection is its own business.
         void remoteManager.applySettings(readRemoteSettings());
+      }
+      if (e.affectsConfiguration('sqoweWingman.remote.toolOutputLimit')) {
+        // The cap reaches the phones that are connected, without a
+        // reconnect — and without starting anything that is not running.
+        remoteManager.setToolOutputLimit(readRemoteSettings().toolOutputLimit);
       }
       if (e.affectsConfiguration('sqoweWingman.showViewDiffButton')) {
         provider.postChatConfig(readShowViewDiffButton());

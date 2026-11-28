@@ -26,6 +26,8 @@ import { normalizeRelayUrl, type RemoteSettings } from './settings';
 import { readRemoteSettings } from './settings-host';
 import { DeviceStore, isDeviceSecret } from './device-store';
 import { PairingManager } from './pairing';
+import { ViewHub, type RemoteHostBridge } from './view-hub';
+import type { RemoteUiProvider } from './device-session';
 import type { PairingCodeMessage } from '../shared/messages';
 import { webcrypto } from 'node:crypto';
 import type { RemoteCrypto } from '../shared/remote-crypto';
@@ -61,6 +63,24 @@ export interface RemoteManagerOptions {
   secrets: vscode.SecretStorage;
   /** Show a pairing code in the transcript. */
   showPairingCode?: (card: PairingCodeMessage) => void;
+  /**
+   * The host's half of the phone's channel — the webview provider.
+   *
+   * The provider is the only part of the extension that knows how to answer
+   * a message from a phone; without it there are no phones.
+   */
+  bridge?: RemoteHostBridge;
+  /** The phone page's UI — the bundle the extension delivers. */
+  ui?: RemoteUiProvider;
+  /** The version of the extension — what the phone is told the UI is. */
+  version?: string;
+  /**
+   * The window's active folder — the room's name is its name (§5.4).
+   *
+   * Read at every greeting: the active folder can change while the room
+   * lives on. Without it, the first workspace folder is used.
+   */
+  activeFolder?: () => string | undefined;
   /** Where the manager's own lines go — the extension's output channel. */
   log?: (line: string) => void;
 }
@@ -189,6 +209,8 @@ export class RemoteManager implements vscode.Disposable {
   private readonly _devices: DeviceStore;
   private _session?: RemoteSession;
   private _pairing?: PairingManager;
+  /** The phones' side of the session — created with the session. */
+  private _hub?: ViewHub;
   private _machineId?: string;
   /** The relay address the running session was started with. */
   private _startedWithUrl = '';
@@ -254,7 +276,7 @@ export class RemoteManager implements vscode.Disposable {
     // phone that was revoked, or one that another window paired, has to be
     // announced at once — the relay closes a phone it no longer allows.
     this._devicesSubscription = this._devices.onDidChange(() => {
-      this._announceDevices();
+      void this._announceDevices();
     });
   }
 
@@ -262,6 +284,16 @@ export class RemoteManager implements vscode.Disposable {
   private readonly _devicesSubscription: { dispose(): void };
   /** The device ids that were last announced — the list only changes once. */
   private _announcedIds?: string;
+  /** The device ids that were last announced, as a set. */
+  private _announced = new Set<string>();
+  /**
+   * The announcements, one after another.
+   *
+   * Two announcements at the same moment would race — the second would find
+   * the list already changed, and the bookkeeping would describe a list the
+   * relay never had.
+   */
+  private _announcements: Promise<unknown> = Promise.resolve();
 
   /** The phones paired with this machine. */
   public get devices(): DeviceStore {
@@ -435,6 +467,14 @@ export class RemoteManager implements vscode.Disposable {
       // `undefined` while the list is not known: the relay then keeps the
       // list it has, instead of being told that no phone is paired.
       devices: () => (this._devices.unavailable ? undefined : this._devices.cachedIds()),
+      // The relay's list is the truth about what the relay allows, and it
+      // is only known from a list that was **sent**. The bookkeeping below
+      // follows the relay, never the other way round: a list that was
+      // never sent is not a list the relay has (§6.1).
+      onAnnounced: (devices) => {
+        this._announced = new Set(devices);
+        this._announcedIds = [...devices].join(',');
+      },
       events: {
         onStateChange: (state, detail) => {
           if (state !== 'online') {
@@ -447,6 +487,12 @@ export class RemoteManager implements vscode.Disposable {
             // the next connection is told the list when it opens, and the
             // first change after that is announced whatever it was before.
             this._announcedIds = undefined;
+            this._announced = new Set();
+            // The relay closes every phone with the host's connection, and
+            // says no `deviceLeft` for them: the phones' sessions end here,
+            // or the host would go on encrypting the room for nobody. The
+            // phones start new sessions when the room is back (§5.4).
+            this._hub?.disconnectAll('the relay connection dropped');
             // The relay forgets this window's pairing channels with the
             // connection, and tells a phone that comes looking for one that
             // the code is gone: the codes on screen end here too.
@@ -464,7 +510,17 @@ export class RemoteManager implements vscode.Disposable {
         },
         onDeviceLeft: (_room, device) => {
           this._connected.delete(device);
+          // The phone's session goes with the connection: the host must
+          // not go on encrypting room traffic for a device that is not
+          // there any more.
+          this._hub?.disconnect(device, 'the phone left the room');
           this._statusBar.update(this.state, undefined, this.connectedCount);
+        },
+        onFrame: (_room, device, ct) => {
+          // A frame from a phone. The relay tags it with the device the
+          // connection belongs to, so the hub knows whose it is.
+          if (!device) return;
+          void this._hub?.onFrame(device, ct);
         },
         onPairFrame: (pairId, ct) => {
           void this._pairing?.onFrame(pairId, ct);
@@ -474,6 +530,31 @@ export class RemoteManager implements vscode.Disposable {
     });
     this._session = session;
     this._startedWithUrl = relayUrl;
+    // The phones' side of the session: it lives with the session, because
+    // the room belongs to it (§5.4).
+    this._hub = new ViewHub({
+      crypto: webcrypto as unknown as RemoteCrypto,
+      room: session.roomId,
+      roomName: () => this._roomName(),
+      version: this._options.version ?? '',
+      devices: this._devices,
+      send: (deviceId, ct) => session.sendFrame(deviceId, ct),
+      bridge: this._options.bridge ?? {
+        catchupStatus: () => [],
+        catchupMessages: async () => null,
+        catchupDialogs: () => [],
+        handleRemoteClientMessage: () => undefined,
+        setPhoneChannel: () => undefined,
+      },
+      ...(this._options.ui ? { ui: this._options.ui } : {}),
+      log: (line) => this._options.log?.(line),
+    });
+    // The cap the user set **last**: a change made while this start waited
+    // for the list or the token is in the intent, not in the settings the
+    // start was asked with.
+    this._hub.toolOutputLimit = this._intent?.toolOutputLimit ?? settings.toolOutputLimit;
+    // The provider posts to the phones through the hub.
+    this._options.bridge?.setPhoneChannel(this._hub);
     this._pairing = new PairingManager({
       crypto: webcrypto as unknown as RemoteCrypto,
       machine: this.machineId,
@@ -483,7 +564,7 @@ export class RemoteManager implements vscode.Disposable {
       // usually been announced by the store's own notification already, and
       // the relay is not told it twice. What matters to the pairing is
       // whether the relay **has** the list — and that is what this answers.
-      announceDevices: () => this._session === session && this._announceDevices(),
+      announceDevices: () => this._announceDevices(session),
       openChannel: (pairId) => session.openPairingChannel(pairId),
       closeChannel: (pairId) => session.closePairingChannel(pairId),
       sendFrame: (pairId, ct) => session.sendPairFrame(pairId, ct),
@@ -694,6 +775,13 @@ export class RemoteManager implements vscode.Disposable {
     this._session = undefined;
     this._startedWithUrl = '';
     this._connected.clear();
+    // The phones' side goes with the session: the room it belongs to is
+    // gone, and a phone's session with it.
+    if (this._hub) {
+      this._hub.dispose();
+      this._hub = undefined;
+      this._options.bridge?.setPhoneChannel(undefined);
+    }
     if (this._pairing) {
       this._pairing.dispose();
       this._pairing = undefined;
@@ -718,6 +806,17 @@ export class RemoteManager implements vscode.Disposable {
    * address changes — the session connects to one address, and the other
    * settings do not affect the connection.
    */
+  /**
+   * The cap on a tool's output in the phones' copy.
+   *
+   * It applies to a running session too: a change reaches the phones that
+   * are connected without a reconnect. Nothing is started or stopped.
+   */
+  public setToolOutputLimit(limit: number): void {
+    if (this._intent) this._intent = { ...this._intent, toolOutputLimit: limit };
+    if (this._hub) this._hub.toolOutputLimit = limit;
+  }
+
   public async applySettings(settings: RemoteSettings): Promise<void> {
     const previous = this._intent;
     this._intent = settings;
@@ -740,6 +839,7 @@ export class RemoteManager implements vscode.Disposable {
         this._generation += 1;
         this._clearSession();
       }
+      this.setToolOutputLimit(settings.toolOutputLimit);
       if (this._session) return;
       // Remote Control is wanted in this window — either because the user
       // asked for it, or because the auto-start is on. A session that was
@@ -774,6 +874,13 @@ export class RemoteManager implements vscode.Disposable {
     this._session = undefined;
     this._startedWithUrl = '';
     this._connected.clear();
+    // The phones' side goes with the session: the room it belongs to is
+    // gone, and a phone's session with it.
+    if (this._hub) {
+      this._hub.dispose();
+      this._hub = undefined;
+      this._options.bridge?.setPhoneChannel(undefined);
+    }
     if (this._pairing) {
       this._pairing.dispose();
       this._pairing = undefined;
@@ -899,13 +1006,96 @@ export class RemoteManager implements vscode.Disposable {
    * Only a list that **left** is recorded: one that could not be sent — the
    * connection is down — is sent by the next call, or by the next
    * connection when it opens.
+   *
+   * A phone that has left the list is told so **before** the new list goes
+   * out: the relay closes its connection the moment the list arrives, and
+   * delivers what was sent before it first (§5.3).
+   *
+   * The announcements are **one after another**. Two of them at the same
+   * moment would race: the second would find the list already changed, and
+   * the bookkeeping would describe a list the relay never had.
    */
-  private _announceDevices(): boolean {
-    const ids = this._devices.cachedIds().join(',');
-    if (ids === this._announcedIds) return true;
-    const sent = this._session?.announceDevices() ?? false;
-    if (sent) this._announcedIds = ids;
+  private _announceDevices(expected?: RemoteSession): Promise<boolean> {
+    const run = this._announcements.then(
+      () => this._announceNow(expected),
+      () => this._announceNow(expected),
+    );
+    this._announcements = run.catch(() => false);
+    return run.catch(() => false);
+  }
+
+  /** The announcement itself, once it has the lock. */
+  private async _announceNow(expected?: RemoteSession): Promise<boolean> {
+    // The session this announcement is for: a start that was replaced while
+    // it waited must not announce anything to the session that replaced it.
+    if (expected !== undefined && this._session !== expected) return false;
+    // The session and the hub are **taken now**: an announcement belongs to
+    // the session it was started for, and a session that is replaced while
+    // the announcement is under way must not be given the old list.
+    const session = this._session;
+    const hub = this._hub;
+    if (!session) return false;
+    // A list that is **not known** is not an empty list: the store could
+    // not be read, and its cached ids are none. Announcing them would tell
+    // every connected phone it was revoked and drop it at the relay — the
+    // relay keeps the list it has instead, and the failure that made the
+    // list unknown stops Remote Control (§6.1).
+    if (this._devices.unavailable) {
+      this._options.log?.('[remote] the device list is not known — it is not announced');
+      return false;
+    }
+    const ids = [...this._devices.cachedIds()];
+    const joined = ids.join(',');
+    if (joined === this._announcedIds) return true;
+    const set = new Set(ids);
+    const revoked = [...this._announced].filter((device) => !set.has(device));
+    if (revoked.length > 0) {
+      // The phones that left the list are told at once, together: each
+      // notice waits a little for its phone, and the relay — which is what
+      // actually closes them — must not wait for one phone after another.
+      //
+      // The notices are best effort: the relay's list is what actually
+      // closes a revoked phone, and a notice that failed must not keep the
+      // relay from being told — every phone is waited for, and a failure is
+      // only logged.
+      const notices = await Promise.allSettled(
+        revoked.map(async (device) => hub?.revoke(device)),
+      );
+      notices.forEach((notice, i) => {
+        if (notice.status === 'rejected') {
+          this._options.log?.(
+            `[remote] the phone ${revoked[i]} could not be told it was revoked: ${String(notice.reason)}`,
+          );
+        }
+      });
+      // The world may have moved on while the phones were told: the
+      // announcement belongs to the session that is current, and to a list
+      // that is still known.
+      if (this._session !== session) return false;
+      if (this._devices.unavailable) return false;
+    }
+    if (this._session !== session) return false;
+    // The **exact** list is announced: the relay is told what this window
+    // decided, not what the store holds a moment later.
+    const sent = session.announceDevices([...set]);
     return sent;
+  }
+
+  /**
+   * The name of the room — the workspace folder's name.
+   *
+   * The phone shows it instead of an id (§5.4), so that a phone with
+   * several windows open can tell them apart.
+   */
+  private _roomName(): string | undefined {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders || folders.length === 0) return undefined;
+    const active = this._options.activeFolder?.();
+    if (active !== undefined) {
+      const folder = folders.find((f) => f.uri.fsPath === active);
+      if (folder) return folder.name;
+    }
+    return folders[0].name;
   }
 
   /** Write a line into the output channel — for the failures the user cannot see. */

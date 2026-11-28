@@ -1409,14 +1409,17 @@ export class AgentController implements vscode.Disposable {
   }
 
   /**
-   * Load messages from the current session via `get_messages` RPC.
-   * Sends the messages to the webview to replace the transcript.
-   * Returns true if successful, false if failed.
+   * The completed messages of the current session.
+   *
+   * Null when they cannot be read — the transport is down, or the call
+   * failed. An empty list is a real answer: a session that has said nothing
+   * yet has no messages, and a caller that cannot tell the two apart would
+   * show an empty conversation where there is one.
    */
-  public async loadSessionMessages(): Promise<boolean> {
+  public async fetchSessionMessages(): Promise<unknown[] | null> {
     if (!this._transport?.isRunning) {
-      this._outputChannel.appendLine('[AgentController] loadSessionMessages: transport not running');
-      return false;
+      this._outputChannel.appendLine('[AgentController] fetchSessionMessages: transport not running');
+      return null;
     }
 
     try {
@@ -1425,24 +1428,37 @@ export class AgentController implements vscode.Disposable {
         this._outputChannel.appendLine(
           `[AgentController] get_messages failed: ${response.error ?? 'unknown'}`,
         );
-        return false;
+        return null;
       }
 
       const data = response.data as { messages?: unknown[] } | null;
-      const messages = Array.isArray(data?.messages) ? data.messages : [];
-
-      // Send messages to webview to replace the transcript
-      this._provider?.postSessionMessages(messages);
-
-      // Refresh stats for the new session
-      void this._fetchSessionStats();
-      return true;
+      return Array.isArray(data?.messages) ? data.messages : [];
     } catch (err) {
       this._outputChannel.appendLine(
-        `[AgentController] loadSessionMessages error: ${String(err)}`,
+        `[AgentController] fetchSessionMessages error: ${String(err)}`,
       );
+      return null;
+    }
+  }
+
+  /**
+   * Load messages from the current session via `get_messages` RPC.
+   * Sends the messages to the webview to replace the transcript.
+   * Returns true if successful, false if failed.
+   */
+  public async loadSessionMessages(): Promise<boolean> {
+    const messages = await this.fetchSessionMessages();
+    if (messages === null) {
+      this._outputChannel.appendLine('[AgentController] loadSessionMessages: the transcript could not be read');
       return false;
     }
+
+    // Send messages to webview to replace the transcript
+    this._provider?.postSessionMessages(messages);
+
+    // Refresh stats for the new session
+    void this._fetchSessionStats();
+    return true;
   }
 
   /**

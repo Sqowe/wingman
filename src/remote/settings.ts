@@ -19,6 +19,9 @@
  */
 
 import { RELAY_HOST_PATH, RELAY_MAX_ID_CHARS } from '../shared/remote-envelope';
+import { REMOTE_DEFAULT_TOOL_OUTPUT_LIMIT } from '../shared/remote-allow-list';
+
+export { REMOTE_DEFAULT_TOOL_OUTPUT_LIMIT };
 
 /** The configuration section the Remote Control settings live in. */
 export const REMOTE_CONFIG_SECTION = 'sqoweWingman.remote';
@@ -31,6 +34,36 @@ export interface RemoteSettings {
   relayUrl: string;
   /** Start Remote Control in every window. */
   autoStart: boolean;
+  /**
+   * How much of a tool's output the phone gets, in characters.
+   *
+   * The full text always stays in VS Code: the phone gets a truncated copy,
+   * marked as cut (§6.2).
+   */
+  toolOutputLimit: number;
+}
+
+/** The smallest cap the setting may be set to. */
+export const REMOTE_MIN_TOOL_OUTPUT_LIMIT = 1_024;
+
+/** The largest cap the setting may be set to. */
+export const REMOTE_MAX_TOOL_OUTPUT_LIMIT = 262_144;
+
+/**
+ * Normalise the cap on a tool's output in the phone's copy.
+ *
+ * A value that is not a number falls back to the default, and a value
+ * outside the range is clamped to it: a hand-edited `settings.json` must
+ * not be able to say "no limit" or "no output at all".
+ */
+export function normalizeToolOutputLimit(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return REMOTE_DEFAULT_TOOL_OUTPUT_LIMIT;
+  }
+  const value = Math.round(raw);
+  if (value < REMOTE_MIN_TOOL_OUTPUT_LIMIT) return REMOTE_MIN_TOOL_OUTPUT_LIMIT;
+  if (value > REMOTE_MAX_TOOL_OUTPUT_LIMIT) return REMOTE_MAX_TOOL_OUTPUT_LIMIT;
+  return value;
 }
 
 /**

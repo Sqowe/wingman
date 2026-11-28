@@ -8,7 +8,12 @@
  */
 
 import * as vscode from 'vscode';
-import { normalizeRelayUrl, REMOTE_CONFIG_SECTION, type RemoteSettings } from './settings';
+import {
+  normalizeRelayUrl,
+  normalizeToolOutputLimit,
+  REMOTE_CONFIG_SECTION,
+  type RemoteSettings,
+} from './settings';
 
 /**
  * Read the Remote Control settings.
@@ -19,9 +24,8 @@ import { normalizeRelayUrl, REMOTE_CONFIG_SECTION, type RemoteSettings } from '.
  * carry the relay's token in the clear.
  *
  * Two settings of the feature are **not** read here: `notifyOnFinish` (the
- * push stage) and `toolOutputLimit` (the fan-out stage). They are declared
- * in the stage that implements them, so that no setting in the settings UI
- * promises something that does not happen yet.
+ * push stage). It is declared in the stage that implements it, so that no
+ * setting in the settings UI promises something that does not happen yet.
  */
 export function readRemoteSettings(): RemoteSettings {
   const config = vscode.workspace.getConfiguration(REMOTE_CONFIG_SECTION);
@@ -29,5 +33,6 @@ export function readRemoteSettings(): RemoteSettings {
     enabled: config.get<boolean>('enabled', false) === true,
     relayUrl: normalizeRelayUrl(config.get<string>('relayUrl', '')),
     autoStart: config.get<boolean>('autoStart', false) === true,
+    toolOutputLimit: normalizeToolOutputLimit(config.get('toolOutputLimit')),
   };
 }

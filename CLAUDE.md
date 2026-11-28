@@ -14,7 +14,13 @@ event stream natively in a webview, and wires pi's `edit` tool into VS Code's di
 > see its milestone table for per-phase as-built notes.
 >
 > Build & test: `npm run build` (esbuild host + Vite webview), `npm test` (host vitest +
-> webview vitest), `npm run typecheck`. Currently 737 host + 216 webview unit tests.
+> webview vitest), `npm run typecheck`. Currently 1608 host + 341 webview unit tests.
+>
+> **Remote Control** — continuing the session that is open in VS Code from a phone or another
+> browser — is in progress: the crypto and the protocol, the host's connection, the pairing and the
+> phones' side of the session are built (stages 1, 3a, 3b, 3c). The design is
+> [docs/design/remote-control.md](docs/design/remote-control.md); the relay the user runs
+> themselves lives in a **separate repository**, `~/src/wingman-relay`.
 
 ## Read before making changes
 

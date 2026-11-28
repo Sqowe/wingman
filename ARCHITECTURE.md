@@ -52,7 +52,7 @@ Three runtime pieces:
 Target layout (see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) §3 for detail):
 
 - `/src` — extension host (Node): `extension.ts`, plus `agent/`, `webview/`, `shared/`, `commands/`,
-  `diff/`, `ui-protocol/`, `sessions/`, `trust/`, and `status-bar.ts`.
+  `diff/`, `ui-protocol/`, `sessions/`, `trust/`, `remote/`, and `status-bar.ts`.
 - `/webview-ui` — React app (Vite): `components/`, `store/`, `main.tsx`.
 - `/media` — activity-bar icon and static assets.
 - `/pi-extensions` — bundled pi extensions the host always loads via `-e` when spawning pi; one

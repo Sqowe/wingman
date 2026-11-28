@@ -12,11 +12,21 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import * as fs from 'fs';
 import type { AgentController } from '../agent/controller';
-import type { HostMessage, PiStatus, WebviewMessage, PiCommand, SessionStats, ModelState, AttachedImage, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogAnswerMessage, ImageDropReason, SendPromptMessage, PairingCodeMessage } from '../shared/messages';
+import type { HostMessage, PiStatus, WebviewMessage, PiCommand, SessionStats, ModelState, AttachedImage, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogAnswerMessage, UiStatusMessage, UiWidgetMessage, UiTitleMessage, ImageDropReason, SendPromptMessage, PairingCodeMessage, PromptAcceptedMessage, PromptRejectedMessage } from '../shared/messages';
 import { MAX_PROMPT_BYTES, MAX_CLIPBOARD_BYTES, MAX_PATCH_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES_PER_PROMPT, MAX_TOTAL_IMAGE_BYTES, ALLOWED_IMAGE_MIME_TYPES, type AllowedImageMimeType } from '../shared/limits';
 import { isWithinOrEqualDir, isSameDir } from '../shared/path-guard';
 import type { RpcEvent } from '../agent/transport';
 import type { DiffService } from '../diff/diff-service';
+import type { PhoneChannel } from '../remote/view-hub';
+
+/**
+ * Where a prompt came from — the surface its answer goes back to.
+ *
+ * The panel and the phones are two windows onto one session; the answer to
+ * a prompt (accepted, refused, the images that were dropped) belongs to the
+ * one that sent it (§6.2).
+ */
+type PromptOrigin = { surface: 'webview' } | { surface: 'phone'; deviceId: string };
 
 /** Maximum ms between accepted prompts (simple rate-limit). */
 const PROMPT_RATE_LIMIT_MS = 500;
@@ -82,6 +92,17 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   private _pendingUiStatuses = new Map<string, string | null>();
   private _pendingUiWidgets = new Map<string, { lines: string[] | null; placement: 'aboveEditor' | 'belowEditor' }>();
   private _pendingUiTitle: string | null = null;
+  /**
+   * The extension-UI state as it stands — kept apart from the panel's
+   * replay buffers.
+   *
+   * The buffers are the **panel's** business: they are cleared once the
+   * panel has them. A phone that joins later is shown the state itself, so
+   * it has to live somewhere the panel's buffers do not reach (§6.3).
+   */
+  private readonly _uiStatuses = new Map<string, string | null>();
+  private readonly _uiWidgets = new Map<string, { lines: string[] | null; placement: 'aboveEditor' | 'belowEditor' }>();
+  private _uiTitle: string | null = null;
   private _pendingUiEditorText: string | null = null;
   private _viewDisposables: vscode.Disposable[] = [];
   private _controller?: AgentController;
@@ -117,6 +138,14 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * has mounted; the cards are re-posted when the webview reports ready.
    */
   private readonly _pairingCards = new Map<string, PairingCodeMessage>();
+  /**
+   * The phones' side of the session.
+   *
+   * Absent while Remote Control is not running: with it off, nothing in
+   * `src/remote/` runs at all, and the provider behaves exactly as it did
+   * before the feature existed.
+   */
+  private _phone?: PhoneChannel;
   /**
    * Question cards awaiting an answer from the webview, keyed by pi's request id.
    *
@@ -165,10 +194,10 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
           case 'ready':
             this._webviewReady = true;
             if (this._lastPiStatus !== undefined) {
-              this._postMessage({ type: 'piStatus', status: this._lastPiStatus });
+              this._postToWebview({ type: 'piStatus', status: this._lastPiStatus });
             }
             if (this._lastAgentStatus !== undefined) {
-              this._postMessage({
+              this._postToWebview({
                 type: 'agentStatus',
                 running: this._lastAgentStatus.running,
                 reason: this._lastAgentStatus.reason,
@@ -176,13 +205,13 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
             }
             // Replay commands list or trigger a fresh fetch.
             if (this._lastCommands !== null) {
-              this._postMessage({ type: 'commandsList', commands: this._lastCommands });
+              this._postToWebview({ type: 'commandsList', commands: this._lastCommands });
             } else {
               void this._controller?.getCommands();
             }
             // Flush buffered session messages
             if (this._pendingSessionMessages) {
-              this._postMessage({
+              this._postToWebview({
                 type: 'sessionMessages',
                 messages: this._pendingSessionMessages,
               });
@@ -190,8 +219,11 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
             }
 
             // Flush buffered events that arrived before the webview was ready.
+            // The phones already have them — they were sent live — so the
+            // replay is the panel's alone; a phone that was not there gets
+            // them from the catch-up instead (§6.3).
             for (const { event } of this._pendingEvents) {
-              this._postMessage({
+              this._view?.webview.postMessage({
                 type: 'agentEvent',
                 event: event as Record<string, unknown>,
               });
@@ -200,56 +232,56 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
             this._pendingEventBytes = 0;
             // Flush buffered UI protocol state.
             for (const [key, text] of this._pendingUiStatuses) {
-              this._postMessage({ type: 'uiStatus', key, text });
+              this._postToWebview({ type: 'uiStatus', key, text });
             }
             this._pendingUiStatuses.clear();
             for (const [key, { lines, placement }] of this._pendingUiWidgets) {
-              this._postMessage({ type: 'uiWidget', key, lines, placement });
+              this._postToWebview({ type: 'uiWidget', key, lines, placement });
             }
             this._pendingUiWidgets.clear();
             if (this._pendingUiTitle !== null) {
-              this._postMessage({ type: 'uiTitle', title: this._pendingUiTitle });
+              this._postToWebview({ type: 'uiTitle', title: this._pendingUiTitle });
               this._pendingUiTitle = null;
             }
             if (this._pendingUiEditorText !== null) {
-              this._postMessage({ type: 'uiSetEditorText', text: this._pendingUiEditorText });
+              this._postToWebview({ type: 'uiSetEditorText', text: this._pendingUiEditorText });
               this._pendingUiEditorText = null;
             }
             // Replay model state so the composer knows image support immediately.
             if (this._lastModelState !== undefined) {
-              this._postMessage({ type: 'modelState', state: this._lastModelState });
+              this._postToWebview({ type: 'modelState', state: this._lastModelState });
             }
             // Replay chat UI config so edit cards show the right buttons immediately.
             if (this._lastChatConfig !== undefined) {
-              this._postMessage({ type: 'chatConfig', showViewDiffButton: this._lastChatConfig });
+              this._postToWebview({ type: 'chatConfig', showViewDiffButton: this._lastChatConfig });
             }
             // Replay instruction files so the banner popover is accurate immediately.
             if (this._lastInstructionFiles !== undefined) {
-              this._postMessage({ type: 'instructionFiles', info: this._lastInstructionFiles });
+              this._postToWebview({ type: 'instructionFiles', info: this._lastInstructionFiles });
             }
             // Replay Claude Code memory so the banner popover is accurate immediately.
             if (this._lastClaudeMemory !== undefined) {
-              this._postMessage({ type: 'claudeMemory', info: this._lastClaudeMemory });
+              this._postToWebview({ type: 'claudeMemory', info: this._lastClaudeMemory });
             }
             // Replay Codex memory likewise.
             if (this._lastCodexMemory !== undefined) {
-              this._postMessage({ type: 'codexMemory', info: this._lastCodexMemory });
+              this._postToWebview({ type: 'codexMemory', info: this._lastCodexMemory });
             }
             // Replay the terminal session-stats summary so the chat footer card
             // is correct immediately after a webview reload (mid-session).
             if (this._lastStatsSettled !== undefined) {
-              this._postMessage({ type: 'sessionStatsSettled', stats: this._lastStatsSettled });
+              this._postToWebview({ type: 'sessionStatsSettled', stats: this._lastStatsSettled });
             }
             // Re-post the pairing cards: the pairing may have been begun
             // before the panel was ready, and the code must not be lost.
             for (const card of this._pairingCards.values()) {
-              this._postMessage(card);
+              this._postToWebview(card);
             }
             // Re-post any question card still awaiting an answer. The request id
             // is unchanged, so an answer after a webview reload still correlates
             // (design doc §6). pi is blocked on these, so they must not be lost.
             for (const [, pending] of this._pendingDialogs) {
-              this._postMessage(pending.message);
+              this._postToWebview(pending.message);
             }
             break;
 
@@ -292,7 +324,7 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
             break;
 
           case 'uiDialogAnswer':
-            this._handleUiDialogAnswer(message);
+            this._handleUiDialogAnswer(message, 'webview');
             break;
 
           case 'diag':
@@ -314,7 +346,7 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
       this._pendingEventBytes = 0;
       // The surface that was going to answer these is gone. Cancel them so the
       // bridge answers pi rather than leaving it blocked on a dead webview.
-      this._cancelPendingDialogs('webview disposed');
+      this._cancelPendingDialogs('webview disposed', 'answeredElsewhere');
       for (const d of this._viewDisposables) d.dispose();
       this._viewDisposables = [];
     });
@@ -328,6 +360,126 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
 
   public setDiffService(diffService: DiffService): void {
     this._diffService = diffService;
+  }
+
+  /**
+   * The phones' side of the session.
+   *
+   * Absent while Remote Control is not running: with it off, the provider
+   * behaves exactly as it did before the feature existed.
+   */
+  public setPhoneChannel(channel: PhoneChannel | undefined): void {
+    this._phone = channel;
+  }
+
+  // ─── The phones' side ───────────────────────────────────────────────────────
+
+  /**
+   * A message arrived from a phone.
+   *
+   * The phone's messages go through the **same** validation as the webview's:
+   * a phone is a second window onto the session, not a second trust level
+   * (§10). The allow-list that says what a phone may say at all is applied
+   * before this, by the hub.
+   *
+   * `deviceId` is the phone the message came from — it is what tells the
+   * other surfaces that the question was answered elsewhere (§7.3).
+   */
+  public handleRemoteClientMessage(deviceId: string, raw: unknown): void {
+    const message = this._validateMessage(raw);
+    if (!message) return;
+    switch (message.type) {
+      case 'ready':
+        // The phone's UI has mounted. The catch-up is what fills a phone in
+        // (§6.3), and it follows on its own — the phone asks for it when it
+        // opens the room.
+        return;
+
+      case 'sendPrompt':
+        // Text only: the images of a prompt from a phone were dropped by the
+        // hub (§14), and the reply goes to the phone that sent it.
+        void this._handleSendPrompt(message.text, undefined, undefined, {
+          surface: 'phone',
+          deviceId,
+        });
+        return;
+
+      case 'abortTurn':
+        void this._controller?.sendAbort();
+        return;
+
+      case 'uiDialogAnswer':
+        this._handleUiDialogAnswer(message, 'phone', deviceId);
+        return;
+
+      default:
+        // The allow-list has already said what a phone may send, so this is
+        // a fault in the allow-list rather than in the phone.
+        this._controller?.outputChannel?.appendLine(
+          `[WingmanViewProvider] a message from the phone ${deviceId} was not handled: ${message.type}`,
+        );
+        return;
+    }
+  }
+
+  /**
+   * The session's status — the messages the webview gets when it says
+   * `ready`.
+   *
+   * A phone that opens a room is given the same status (§6.3): without it
+   * the phone's header would show nothing about the session it is looking
+   * at. The extension-UI state is in there too — a phone is allowed to show
+   * it, so a phone that joins late must be given it.
+   */
+  public catchupStatus(): HostMessage[] {
+    const status: HostMessage[] = [];
+    if (this._lastPiStatus !== undefined) {
+      status.push({ type: 'piStatus', status: this._lastPiStatus });
+    }
+    if (this._lastAgentStatus !== undefined) {
+      status.push({
+        type: 'agentStatus',
+        running: this._lastAgentStatus.running,
+        reason: this._lastAgentStatus.reason,
+      });
+    }
+    if (this._lastChatConfig !== undefined) {
+      status.push({ type: 'chatConfig', showViewDiffButton: this._lastChatConfig });
+    }
+    if (this._lastModelState !== undefined) {
+      status.push({ type: 'modelState', state: this._lastModelState });
+    }
+    for (const [key, text] of this._uiStatuses) {
+      status.push({ type: 'uiStatus', key, text });
+    }
+    for (const [key, { lines, placement }] of this._uiWidgets) {
+      status.push({ type: 'uiWidget', key, lines, placement });
+    }
+    if (this._uiTitle !== null) {
+      status.push({ type: 'uiTitle', title: this._uiTitle });
+    }
+    return status;
+  }
+
+  /**
+   * The transcript — the completed messages of the session.
+   *
+   * Null when they cannot be read: a transcript that is empty because the
+   * read failed is a lie, and the phone would show an empty conversation.
+   */
+  public async catchupMessages(): Promise<unknown[] | null> {
+    if (!this._controller) return null;
+    return this._controller.fetchSessionMessages();
+  }
+
+  /**
+   * The questions that are still open, as cards.
+   *
+   * A phone that opens a room while the agent is waiting for an answer must
+   * see the question — it is the whole point of the feature (§1).
+   */
+  public catchupDialogs(): HostMessage[] {
+    return [...this._pendingDialogs.values()].map((pending) => pending.message);
   }
 
   // ─── Runtime message validation ───────────────────────────────────────────
@@ -720,9 +872,7 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
 
   public setPiStatus(status: PiStatus): void {
     this._lastPiStatus = status;
-    if (this._webviewReady) {
-      this._postMessage({ type: 'piStatus', status });
-    }
+    this._postStatus({ type: 'piStatus', status });
   }
 
   /**
@@ -731,14 +881,12 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    */
   public postAgentStatus(status: { running: boolean; cwd?: string; reason?: string }): void {
     this._lastAgentStatus = status;
-    if (this._webviewReady) {
-      this._postMessage({
-        type: 'agentStatus',
-        running: status.running,
-        cwd: status.cwd,
-        reason: status.reason,
-      });
-    }
+    this._postStatus({
+      type: 'agentStatus',
+      running: status.running,
+      cwd: status.cwd,
+      reason: status.reason,
+    });
   }
 
   /** Push an updated commands list to the webview (and cache for replay). */
@@ -756,6 +904,13 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * so nothing is cached.
    */
   public postSessionReset(): void {
+    // The phones' side goes with it: the events of the old session must not
+    // be given to a phone that opens the new one (§6.3).
+    this._phone?.resetSession();
+    // The extension-UI state belongs to the old session too.
+    this._uiStatuses.clear();
+    this._uiWidgets.clear();
+    this._uiTitle = null;
     // Clear buffered UI protocol state so stale title/status/widgets/editorText
     // from the old session are not replayed into the new one when the webview
     // becomes ready.
@@ -766,9 +921,11 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
     // A card belongs to the conversation being replaced. Answer pi with a
     // cancellation and clear it, rather than leaving a question from the old
     // session live in the new one (design doc §6).
-    this._cancelPendingDialogs('session reset');
+    this._cancelPendingDialogs('session reset', 'sessionReset');
+    // The panel's copy only: the phones were told by the hub's own reset
+    // above, and a second one would have them ask for the room twice.
     if (this._webviewReady) {
-      this._postMessage({ type: 'sessionReset' });
+      this._postToWebview({ type: 'sessionReset' });
     }
   }
 
@@ -830,8 +987,13 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
 
   /** Called by UiProtocolBridge for setStatus — forwards to webview. */
   public postUiStatus(key: string, text: string | null): void {
+    const message: UiStatusMessage = { type: 'uiStatus', key, text };
+    this._uiStatuses.set(key, text);
+    // The phones' copy does not wait for the panel to open: a phone is not
+    // waiting for a panel (§6.3).
+    this._phone?.post(message);
     if (this._webviewReady) {
-      this._postMessage({ type: 'uiStatus', key, text });
+      this._postToWebview(message);
     } else {
       // Buffer: last value per key wins (mirrors setStatus semantics).
       this._pendingUiStatuses.set(key, text);
@@ -844,8 +1006,11 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
     lines: string[] | null,
     placement: 'aboveEditor' | 'belowEditor',
   ): void {
+    const message: UiWidgetMessage = { type: 'uiWidget', key, lines, placement };
+    this._uiWidgets.set(key, { lines, placement });
+    this._phone?.post(message);
     if (this._webviewReady) {
-      this._postMessage({ type: 'uiWidget', key, lines, placement });
+      this._postToWebview(message);
     } else {
       this._pendingUiWidgets.set(key, { lines, placement });
     }
@@ -853,8 +1018,11 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
 
   /** Called by UiProtocolBridge for setTitle — forwards to webview. */
   public postUiTitle(title: string): void {
+    const message: UiTitleMessage = { type: 'uiTitle', title };
+    this._uiTitle = title;
+    this._phone?.post(message);
     if (this._webviewReady) {
-      this._postMessage({ type: 'uiTitle', title });
+      this._postToWebview(message);
     } else {
       this._pendingUiTitle = title;
     }
@@ -931,9 +1099,9 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
     const pending = this._pendingDialogs.get(id);
     if (!pending) return;
     this._pendingDialogs.delete(id);
-    if (this._webviewReady) {
-      this._postMessage({ type: 'uiDialogCancel', id, reason });
-    }
+    // The phones are told whether the panel is open or not: a phone that
+    // shows the card must not go on offering a question that is gone (§7.3).
+    this._postStatus({ type: 'uiDialogCancel', id, reason });
     pending.resolve({ type: 'uiDialogAnswer', id, cancelled: true });
   }
 
@@ -942,7 +1110,7 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * answer them goes away (webview disposed) or the conversation they belong to
    * is replaced (session reset), so pi is answered instead of left blocked.
    */
-  private _cancelPendingDialogs(why: string): void {
+  private _cancelPendingDialogs(why: string, reason: 'sessionReset' | 'answeredElsewhere'): void {
     if (this._pendingDialogs.size === 0) return;
     this._controller?.outputChannel?.appendLine(
       `[WingmanViewProvider] cancelling ${this._pendingDialogs.size} open question card(s): ${why}`,
@@ -951,6 +1119,13 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
     const pending = [...this._pendingDialogs.values()];
     this._pendingDialogs.clear();
     for (const { message, resolve } of pending) {
+      // The phones' cards go with the request: pi is answered, and a card
+      // the phone still offered would be an answer to nothing (§7.3). The
+      // panel that went away dismissed the question, and a dismissal is an
+      // answer (§7.4) — until the DialogBroker (stage 5) lets the phone keep
+      // it. A replaced session needs no word of its own: the phones are
+      // told that the whole session was replaced.
+      if (reason !== 'sessionReset') this._phone?.withdrawDialog(message.id, undefined, reason);
       resolve({ type: 'uiDialogAnswer', id: message.id, cancelled: true });
     }
   }
@@ -962,8 +1137,15 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * (timeout / reset) and pi has been answered, so forwarding it would risk a
    * double response. Deleting before resolving makes a duplicate answer for the
    * same id a no-op.
+   * **The first answer wins** (§7.2): the request is settled here, and every
+   * other surface is withdrawn — the card in this panel, or the cards on the
+   * phones, depending on who answered.
    */
-  private _handleUiDialogAnswer(answer: UiDialogAnswerMessage): void {
+  private _handleUiDialogAnswer(
+    answer: UiDialogAnswerMessage,
+    source: 'webview' | 'phone',
+    deviceId?: string,
+  ): void {
     const pending = this._pendingDialogs.get(answer.id);
     if (!pending) {
       this._controller?.outputChannel?.appendLine(
@@ -972,15 +1154,29 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     this._pendingDialogs.delete(answer.id);
+    if (source === 'phone') {
+      // The card in this panel is withdrawn: the question has been answered
+      // on the phone, and the panel must not offer it again.
+      if (this._webviewReady) {
+        this._view?.webview.postMessage({
+          type: 'uiDialogCancel',
+          id: answer.id,
+          reason: 'answeredElsewhere',
+        });
+      }
+      // The other phones' cards are withdrawn as well.
+      this._phone?.withdrawDialog(answer.id, deviceId);
+    } else {
+      // The panel answered: the phones' cards are withdrawn.
+      this._phone?.withdrawDialog(answer.id);
+    }
     pending.resolve(answer);
   }
 
   /** Push the active model's capabilities to the webview (and cache for replay on ready). */
   public postModelState(state: ModelState | null): void {
     this._lastModelState = state;
-    if (this._webviewReady) {
-      this._postMessage({ type: 'modelState', state });
-    }
+    this._postStatus({ type: 'modelState', state });
   }
 
   /** Push resolved instruction files to the webview (and cache for replay on ready). */
@@ -1010,9 +1206,7 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   /** Push the chat UI config to the webview (and cache for replay on ready). */
   public postChatConfig(showViewDiffButton: boolean): void {
     this._lastChatConfig = showViewDiffButton;
-    if (this._webviewReady) {
-      this._postMessage({ type: 'chatConfig', showViewDiffButton });
-    }
+    this._postStatus({ type: 'chatConfig', showViewDiffButton });
   }
 
   /** Push updated session stats to the status bar via the controller callback.
@@ -1063,6 +1257,11 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * Forwards the raw event to the webview for rendering.
    */
   public postAgentEvent(event: RpcEvent): void {
+    // The phones' copy is batched and truncated, and the event goes into
+    // the catch-up buffer whatever the webview is doing — a phone that
+    // joins now needs it (§6.3).
+    this._phone?.agentEvent(event);
+
     // Serialize once for byte-accounting and forwarding.
     const serialized = JSON.stringify(event);
     const byteSize = Buffer.byteLength(serialized, 'utf8');
@@ -1083,7 +1282,7 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
       this._pendingEventBytes += byteSize;
       return;
     }
-    this._postMessage({
+    this._view?.webview.postMessage({
       type: 'agentEvent',
       event: event as Record<string, unknown>,
     });
@@ -1297,15 +1496,51 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   }
 
   private _postMessage(message: HostMessage): void {
+    this._postToWebview(message);
+    // The phones' copy is filtered by the hub: a message that may not leave
+    // the computer never reaches a phone (§6.2).
+    this._phone?.post(message);
+  }
+
+  /**
+   * Post one message to the panel alone.
+   *
+   * The panel's copy is the one that may be replayed when the panel opens
+   * again; the phones' copy is not — a phone is not waiting for a panel to
+   * open, and it has the catch-up for what it missed (§6.3).
+   */
+  private _postToWebview(message: HostMessage): void {
     this._view?.webview.postMessage(message);
+  }
+
+  /**
+   * Post a message of the session's state: to the panel when it is ready —
+   * it is given the latest state when it says `ready` — and to the phones
+   * whatever the panel is doing.
+   *
+   * A phone is not waiting for the panel to open (§6.3): a status that
+   * changed while the panel was closed must reach the phone that is looking
+   * at the session now.
+   */
+  private _postStatus(message: HostMessage): void {
+    if (this._webviewReady) this._postToWebview(message);
+    this._phone?.post(message);
   }
 
   private async _handleSendPrompt(
     text: string,
     images?: AttachedImage[],
     meta?: { imagesDropped: number; dropReason: ImageDropReason | null },
+    origin: PromptOrigin = { surface: 'webview' },
   ): Promise<void> {
     if (!this._controller) return;
+    // The answer to a prompt is the business of the surface that sent it: the
+    // panel is not told that a phone's prompt was refused, nor a phone that
+    // the panel's was (§6.2).
+    const reply = (message: PromptAcceptedMessage | PromptRejectedMessage): void => {
+      if (origin.surface === 'phone') this._phone?.postTo(origin.deviceId, message);
+      else this._postToWebview(message);
+    };
 
     // Validate: must be a non-empty string when no images, or any string when images present.
     if (typeof text !== 'string') return;
@@ -1320,7 +1555,7 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
       // badge — so the loss must be acknowledged here, or the webview would
       // wait forever for a warning that never comes.
       if (dropped > 0) {
-        this._postMessage({
+        reply({
           type: 'promptAccepted',
           imagesSent: 0,
           imagesDropped: dropped,
@@ -1350,12 +1585,16 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
       `forwarding ${forwarded}`,
     );
 
-    // Length guard — only applies to non-empty text.
+    // Length guard — only applies to non-empty text. The warning is shown on
+    // the computer only for a prompt typed on the computer: nobody in front
+    // of a phone sees it.
     if (text.length > 0 && Buffer.byteLength(text, 'utf8') > MAX_PROMPT_BYTES) {
-      void vscode.window.showWarningMessage(
-        `Sqowe Wingman: prompt exceeds the maximum allowed size (${MAX_PROMPT_BYTES} bytes).`,
-      );
-      this._postMessage({ type: 'promptRejected', reason: 'too-large' });
+      if (origin.surface === 'webview') {
+        void vscode.window.showWarningMessage(
+          `Sqowe Wingman: prompt exceeds the maximum allowed size (${MAX_PROMPT_BYTES} bytes).`,
+        );
+      }
+      reply({ type: 'promptRejected', reason: 'too-large' });
       return;
     }
 
@@ -1364,20 +1603,20 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
     // letting pi return an error. (Checked first so 'busy' is the clearest
     // feedback the user sees.)
     if (this._controller.isStreaming) {
-      this._postMessage({ type: 'promptRejected', reason: 'busy' });
+      reply({ type: 'promptRejected', reason: 'busy' });
       return;
     }
 
     // Rate limit: reject if the last prompt was accepted too recently.
     const now = Date.now();
     if (now - this._lastPromptAt < PROMPT_RATE_LIMIT_MS) {
-      this._postMessage({ type: 'promptRejected', reason: 'rate-limited' });
+      reply({ type: 'promptRejected', reason: 'rate-limited' });
       return;
     }
 
     // In-flight gate: only one prompt at a time.
     if (this._promptInFlight) {
-      this._postMessage({ type: 'promptRejected', reason: 'in-flight' });
+      reply({ type: 'promptRejected', reason: 'in-flight' });
       return;
     }
 
@@ -1390,15 +1629,21 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
       // them. Without this the webview cannot tell that an image was lost on
       // the way to the model — and the warning it shows must name the real
       // cause, not always the model's modality.
-      this._postMessage({
+      reply({
         type: 'promptAccepted',
         imagesSent: forwarded,
         imagesDropped: totalDropped,
         dropReason: totalReason,
       });
     } catch (err) {
-      void vscode.window.showErrorMessage(String(err));
-      this._postMessage({ type: 'promptRejected', reason: 'error' });
+      if (origin.surface === 'webview') {
+        void vscode.window.showErrorMessage(String(err));
+      } else {
+        this._controller?.outputChannel?.appendLine(
+          `[WingmanViewProvider] a prompt from the phone ${origin.deviceId} failed: ${String(err)}`,
+        );
+      }
+      reply({ type: 'promptRejected', reason: 'error' });
     } finally {
       this._promptInFlight = false;
     }

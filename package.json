@@ -398,6 +398,14 @@
           "default": false,
           "markdownDescription": "Start Remote Control in every window as soon as the extension activates. The master switch still has to be on.",
           "scope": "application"
+        },
+        "sqoweWingman.remote.toolOutputLimit": {
+          "type": "number",
+          "default": 16384,
+          "minimum": 1024,
+          "maximum": 262144,
+          "markdownDescription": "How much of a tool's output a phone gets, in characters. The full text always stays in VS Code — the phone gets a truncated copy, marked as cut, because a phone on a mobile connection cannot carry a megabyte of terminal output. Takes effect for the phones that are connected.",
+          "scope": "application"
         }
       }
     }

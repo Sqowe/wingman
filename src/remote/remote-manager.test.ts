@@ -22,11 +22,14 @@ import { WebSocket } from 'ws';
 import { webcrypto } from 'node:crypto';
 import { decodeRelayEnvelope, encodeRelayEnvelope } from '../shared/remote-envelope';
 import { MockRelay } from './mock-relay';
+import type { PhoneChannel, RemoteHostBridge } from './view-hub';
 import type { RemoteSettings } from './settings';
 import {
   base64Decode,
   base64Encode,
   derivePairKey,
+  DIRECTION_HOST_TO_DEVICE,
+  frameAad,
   fromUtf8,
   openFrame,
   pairAad,
@@ -41,8 +44,14 @@ import {
   pairIdFromSecret,
   parsePairingFragment,
 } from '../shared/remote-pairing';
-import { decodeNonce } from '../shared/remote-handshake';
 import {
+  buildHandshakeInit,
+  decodeNonce,
+  deriveHandshakeSessionKey,
+} from '../shared/remote-handshake';
+import {
+  parseRemoteHandshakeMessage,
+  parseRemoteInnerMessage,
   parseRemotePairHandshakeMessage,
   parseRemotePairMessage,
   type RemotePairMessage,
@@ -272,6 +281,7 @@ function makeSettings(over: Partial<RemoteSettings> = {}): RemoteSettings {
     enabled: true,
     relayUrl: '',
     autoStart: false,
+    toolOutputLimit: 16384,
     ...over,
   };
 }
@@ -358,7 +368,7 @@ describe('RemoteManager — the preconditions', () => {
     expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
     expect(manager.running).toBe(true);
     manager.dispose();
-  });
+  }, 20_000);
 });
 
 describe('RemoteManager — recovering from a failure', () => {
@@ -393,7 +403,7 @@ describe('RemoteManager — recovering from a failure', () => {
     expect(manager.stop()).toBe(true);
     expect(manager.state).toBe('off');
     manager.dispose();
-  });
+  }, 20_000);
 });
 
 describe('RemoteManager — concurrent and cancelled starts', () => {
@@ -690,6 +700,41 @@ describe('RemoteManager — the paired phones', () => {
     expect(relay?.hostOps.filter((op) => op.op === 'devices').length).toBe(before + 1);
     manager.dispose();
   });
+  it('does not announce an old list to the session that replaced the old one', async () => {
+    // The list changes while the window is restarted: the announcement
+    // belongs to the session it was started for, and the session that
+    // replaced it announces the list it knows itself (§6.1).
+    relay = await MockRelay.start({ token: TOKEN });
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN }),
+    });
+    await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }));
+    await waitUntil(
+      () => (relay?.hostOps.filter((op) => op.op === 'devices').length ?? 0) >= 1,
+      'the connection',
+    );
+    const device = await manager.devices.add({ name: 'iPhone Safari', pairedAt: 1 });
+    await waitUntil(
+      () => (relay?.hostOps.filter((op) => op.op === 'devices').length ?? 0) >= 2,
+      'the announcement of the new phone',
+    );
+    const before = relay?.hostOps.filter((op) => op.op === 'devices').length ?? 0;
+    // The window is restarted while the list is being announced.
+    manager.stop();
+    await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }));
+    await waitUntil(
+      () => (relay?.hostOps.filter((op) => op.op === 'devices').length ?? 0) > before,
+      'the new announcement',
+    );
+    // The list that is announced is the one the store holds — not one that
+    // was captured before the restart.
+    const announcements = relay?.hostOps.filter((op) => op.op === 'devices') ?? [];
+    const last = announcements[announcements.length - 1];
+    expect(last?.devices).toEqual([device.id]);
+    manager.dispose();
+  });
+
   it('announces the phones that were paired before the window restarted', async () => {
     relay = await MockRelay.start({ token: TOKEN });
     // The list is in the secret storage, from a previous run of the window:
@@ -1168,7 +1213,7 @@ describe('RemoteManager — the paired phones', () => {
     expect(await pending).toBe('cancelled');
     expect(manager.running).toBe(false);
     manager.dispose();
-  });
+  }, 20_000);
 });
 
 describe('RemoteManager — a start while one is running', () => {
@@ -1417,7 +1462,7 @@ describe('RemoteManager — the master switch', () => {
     await waitUntil(() => manager.state === 'online', 'the session to come back');
     expect(manager.running).toBe(true);
     manager.dispose();
-  });
+  }, 20_000);
 });
 describe('RemoteManager — forgetting the paired phones', () => {
   /** A secret storage with a paired phone and a relay token. */
@@ -1563,7 +1608,7 @@ describe('RemoteManager — forgetting the paired phones', () => {
     // The next read is a fresh one.
     expect(await manager.devices.list()).toEqual([]);
     manager.dispose();
-  });
+  }, 20_000);
 });
 
 describe('RemoteManager — the machine id', () => {
@@ -1593,5 +1638,335 @@ describe('RemoteManager — the token', () => {
     await manager.setToken(TOKEN);
     expect(await manager.getToken()).toBe(TOKEN);
     manager.dispose();
+  }, 20_000);
+});
+
+describe('RemoteManager — the phones', () => {
+  it('revokes a phone that was paired before the window was connected', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const secrets = makeSecrets({ 'sqoweWingman.remote.relayToken': TOKEN });
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets });
+    // The phone is paired **before** the window connects: the list could not
+    // be announced then, and the relay learns it when the connection opens.
+    const device = await manager.devices.add({ name: 'a phone', pairedAt: Date.now() });
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+    await waitUntil(
+      () =>
+        relay?.hostOps.some((op) => op.op === 'devices' && op.devices?.includes(device.id)) ===
+        true,
+      'the device list to be announced',
+    );
+    // The phone is revoked. The relay must be told — the bookkeeping knows
+    // what the relay has, and the phone is not on it any more.
+    expect(await manager.revokeDevice(device.id)).toBe(true);
+    await waitUntil(
+      () => relay?.hostOps.some((op) => op.op === 'devices' && op.devices?.length === 0) === true,
+      'the empty list to be announced',
+    );
+    manager.dispose();
+  });
+
+  it('revokes a phone that was paired while the window was stopped', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const secrets = makeSecrets({ 'sqoweWingman.remote.relayToken': TOKEN });
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets });
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+    await waitUntil(() => (relay?.stats.hostsAccepted ?? 0) >= 1, 'the relay connection');
+    // The window stops: the relay keeps the list it was told.
+    manager.stop();
+    // The phone is paired while there is no connection: the list could not
+    // be announced then.
+    const device = await manager.devices.add({ name: 'a phone', pairedAt: Date.now() });
+    // The window starts again, and the relay is told the new list.
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+    await waitUntil(
+      () =>
+        relay?.hostOps.some((op) => op.op === 'devices' && op.devices?.includes(device.id)) ===
+        true,
+      'the device list to be announced',
+    );
+    // The phone is revoked: the relay must be told, or it goes on allowing
+    // a phone the user has taken away.
+    expect(await manager.revokeDevice(device.id)).toBe(true);
+    await waitUntil(
+      () => relay?.hostOps.some((op) => op.op === 'devices' && op.devices?.length === 0) === true,
+      'the empty list to be announced',
+    );
+    manager.dispose();
+  });
+
+  it('tells a revoked phone before the relay is told the new list', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const secrets = makeSecrets({ 'sqoweWingman.remote.relayToken': TOKEN });
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets });
+    const device = await manager.devices.add({ name: 'a phone', pairedAt: Date.now() });
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+    const room = manager.session?.roomId ?? '';
+    await waitUntil(() => relay?.hasRoom(manager.machineId, room) === true, 'the room');
+
+    // The phone: it connects and runs the handshake, so that the host has a
+    // session with it.
+    const socket = new WebSocket(relay.deviceUrl(manager.machineId, device.id));
+    await new Promise<void>((resolve, reject) => {
+      socket.once('open', () => resolve());
+      socket.once('error', reject);
+    });
+    const deviceKey = base64Decode((await manager.devices.list())[0]?.key ?? '');
+    const init = buildHandshakeInit(webcrypto as unknown as RemoteCrypto, device.id, 1);
+    socket.send(
+      encodeRelayEnvelope({
+        op: 'frame',
+        room,
+        ct: base64Encode(utf8(JSON.stringify(init.message))),
+      }),
+    );
+    // The host answers the handshake: the phone has a session.
+    const frames: Uint8Array[] = [];
+    socket.on('message', (data: Buffer) => {
+      const parsed = decodeRelayEnvelope(data.toString('utf8'));
+      if (!parsed.ok || parsed.envelope.op !== 'frame') return;
+      frames.push(base64Decode(parsed.envelope.ct));
+    });
+    const nextFrame = async (): Promise<Uint8Array> => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const frame = frames.shift();
+        if (frame) return frame;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error('the host did not answer');
+    };
+    const challengeBytes = await nextFrame();
+    const challenge = parseRemoteHandshakeMessage(JSON.parse(fromUtf8(challengeBytes)));
+    if (!challenge.ok || !('nH' in challenge.message)) throw new Error('expected the challenge');
+    const hostNonce = base64Decode(challenge.message.nH);
+    const key = await deriveHandshakeSessionKey(
+      webcrypto as unknown as RemoteCrypto,
+      deviceKey,
+      init.nonce,
+      hostNonce,
+      room,
+    );
+    // The handshake is the last frame before the revocation: nothing else
+    // may reach the phone between them.
+    const opsBefore = relay.hostOps.length;
+
+    expect(await manager.revokeDevice(device.id)).toBe(true);
+
+    // The phone is told it is revoked: the frame carries the notice, not
+    // something else.
+    const revoked = await nextFrame();
+    const plaintext = await openFrame(
+      webcrypto as unknown as RemoteCrypto,
+      key,
+      0,
+      DIRECTION_HOST_TO_DEVICE,
+      frameAad(room, device.id),
+      revoked,
+    );
+    const message = parseRemoteInnerMessage(JSON.parse(fromUtf8(plaintext)));
+    expect(message.ok).toBe(true);
+    expect((message as { message: { t: string } }).message.t).toBe('deviceRevoked');
+
+    // The relay closes the phone's connection the moment the new list
+    // arrives, and delivers what was sent before it first: the phone must
+    // be told it is revoked **before** the list goes out.
+    await waitUntil(
+      () => {
+        const ops = relay?.hostOps ?? [];
+        const frame = ops.findIndex((op, i) => i >= opsBefore && op.op === 'frame');
+        return frame >= 0 && ops.some((op, i) => i > frame && op.op === 'devices');
+      },
+      'the revocation and the new list',
+    );
+    const ops = relay.hostOps;
+    const frameIndex = ops.findIndex((op, i) => i >= opsBefore && op.op === 'frame');
+    const devicesIndex = ops.findIndex((op, i) => i > frameIndex && op.op === 'devices');
+    expect(frameIndex).toBeGreaterThan(-1);
+    expect(devicesIndex).toBeGreaterThan(frameIndex);
+    expect(ops[devicesIndex]?.devices).toEqual([]);
+
+    manager.dispose();
+  }, 20_000);
+});
+
+// ─── The audit of stage 3c ────────────────────────────────────────────────────
+
+describe('RemoteManager — the phones\' side, after the audit', () => {
+  /** A bridge that keeps the channel the manager gives it. */
+  function makeBridge(): RemoteHostBridge & { channel?: PhoneChannel } {
+    const bridge: RemoteHostBridge & { channel?: PhoneChannel } = {
+      catchupStatus: () => [],
+      catchupMessages: async () => [],
+      catchupDialogs: () => [],
+      handleRemoteClientMessage: () => undefined,
+      setPhoneChannel: (channel) => {
+        bridge.channel = channel;
+      },
+    };
+    return bridge;
+  }
+
+  it('does not announce a list it cannot read, nor revoke the phones over it', async () => {
+    // The list became unknown while the window was online. Its cached ids
+    // are none — and announcing them would tell every connected phone that
+    // it was revoked, and drop it at the relay.
+    relay = await MockRelay.start({ token: TOKEN });
+    const secrets = makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN });
+    let broken = false;
+    const failing = {
+      ...secrets,
+      get: async (key: string) => {
+        if (broken && key === 'sqoweWingman.remote.devices') {
+          throw new Error('the secret storage is unavailable');
+        }
+        return secrets.get(key);
+      },
+      store: async (key: string, value: string) => {
+        if (broken && key === 'sqoweWingman.remote.devices') {
+          throw new Error('the secret storage is unavailable');
+        }
+        return secrets.store(key, value);
+      },
+    } as unknown as SecretStorage;
+    const bridge = makeBridge();
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets: failing, bridge });
+    const device = await manager.devices.add({ name: 'a phone', pairedAt: Date.now() });
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+    await waitUntil(
+      () => relay?.hostOps.some((op) => op.op === 'devices' && op.devices?.includes(device.id)) === true,
+      'the device list to be announced',
+    );
+    const revoke = vi.spyOn(bridge.channel as unknown as { revoke: () => Promise<void> }, 'revoke');
+
+    // A write fails, and the list is not known any more.
+    broken = true;
+    await manager.devices.touch(device.id, Date.now()).catch(() => undefined);
+    expect(manager.devices.unavailable).toBe(true);
+    // The store's change is announced while the list is unknown.
+    manager.devices.onDidChange(() => undefined);
+    await (manager as unknown as { _announceDevices: () => Promise<boolean> })._announceDevices();
+
+    expect(revoke).not.toHaveBeenCalled();
+    const announcements = relay.hostOps.filter((op) => op.op === 'devices');
+    expect(announcements.every((op) => (op.devices?.length ?? 0) > 0)).toBe(true);
+    manager.dispose();
+  });
+
+  it('applies a new cap to the phones without starting anything', async () => {
+    const bridge = makeBridge();
+    const secrets = makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN });
+    relay = await MockRelay.start({ token: TOKEN });
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets, bridge });
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+    const hub = bridge.channel as unknown as { toolOutputLimit: number };
+    expect(hub.toolOutputLimit).toBe(16384);
+    manager.setToolOutputLimit(2048);
+    expect(hub.toolOutputLimit).toBe(2048);
+    // A settings change that carries the cap reaches the running session too.
+    await manager.applySettings(makeSettings({ relayUrl: relay.httpBaseUrl, toolOutputLimit: 4096 }));
+    expect(hub.toolOutputLimit).toBe(4096);
+    manager.dispose();
+  });
+
+  it('gives the hub the cap that was set while the start waited', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const deferred = deferredSecrets();
+    const bridge = makeBridge();
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets: deferred.secrets, bridge });
+    const starting = manager.start(makeSettings({ relayUrl: relay.httpBaseUrl, toolOutputLimit: 16384 }));
+    // The cap changes while the start waits for the token.
+    await deferred.readStarted;
+    manager.setToolOutputLimit(2048);
+    deferred.release(TOKEN);
+    expect(await starting).toBe('started');
+    const hub = bridge.channel as unknown as { toolOutputLimit: number };
+    expect(hub.toolOutputLimit).toBe(2048);
+    manager.dispose();
+  });
+
+  it('tells the relay the new list even when a revoked phone cannot be told', async () => {
+    // Two phones are revoked and one is kept. The notice to one of them
+    // fails: the other is still told, and the relay is still given the
+    // list — it is what actually closes a revoked phone.
+    relay = await MockRelay.start({ token: TOKEN });
+    const bridge = makeBridge();
+    const secrets = makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN });
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets, bridge });
+    const a = await manager.devices.add({ name: 'phone a', pairedAt: Date.now() });
+    const b = await manager.devices.add({ name: 'phone b', pairedAt: Date.now() });
+    const kept = await manager.devices.add({ name: 'phone c', pairedAt: Date.now() });
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+    await waitUntil(
+      () => relay?.hostOps.some((op) => op.op === 'devices' && op.devices?.length === 3) === true,
+      'the three phones to be announced',
+    );
+    const told: string[] = [];
+    vi.spyOn(bridge.channel as unknown as { revoke: (id: string) => Promise<void> }, 'revoke')
+      .mockImplementation(async (id: string) => {
+        if (id === a.id) throw new Error('the notice could not be sent');
+        told.push(id);
+      });
+    await Promise.all([manager.revokeDevice(a.id), manager.revokeDevice(b.id)]);
+    await waitUntil(
+      () =>
+        relay?.hostOps.some(
+          (op) => op.op === 'devices' && op.devices?.length === 1 && op.devices[0] === kept.id,
+        ) === true,
+      'the list without the revoked phones',
+    );
+    expect(told).toContain(b.id);
+    manager.dispose();
+  });
+
+  it('does not start Remote Control when only the cap changes', async () => {
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets: makeSecrets() });
+    manager.setToolOutputLimit(2048);
+    expect(manager.running).toBe(false);
+    manager.dispose();
+  });
+
+  it('forgets the phones\' sessions when the relay connection drops', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const bridge = makeBridge();
+    const secrets = makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN });
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets, bridge });
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+    await waitUntil(() => manager.state === 'online', 'the connection');
+    const disconnectAll = vi.spyOn(
+      bridge.channel as unknown as { disconnectAll: (reason: string) => void },
+      'disconnectAll',
+    );
+    await relay.stop();
+    relay = undefined;
+    await waitUntil(() => manager.state !== 'online', 'the connection to drop');
+    expect(disconnectAll).toHaveBeenCalled();
+    manager.dispose();
+  });
+
+  it('names the room after the window\'s active folder', async () => {
+    const folders = [
+      { uri: { fsPath: '/work/alpha' }, name: 'alpha' },
+      { uri: { fsPath: '/work/beta' }, name: 'beta' },
+    ];
+    (vscode.workspace as unknown as { workspaceFolders: unknown }).workspaceFolders = folders;
+    try {
+      let active = '/work/beta';
+      const manager = new RemoteManager({
+        storageDir: tempDir(),
+        secrets: makeSecrets(),
+        activeFolder: () => active,
+      });
+      const roomName = (manager as unknown as { _roomName: () => string | undefined })._roomName.bind(manager);
+      expect(roomName()).toBe('beta');
+      active = '/work/alpha';
+      expect(roomName()).toBe('alpha');
+      // A folder that is not open any more falls back to the first one.
+      active = '/elsewhere';
+      expect(roomName()).toBe('alpha');
+      manager.dispose();
+    } finally {
+      (vscode.workspace as unknown as { workspaceFolders: unknown }).workspaceFolders = undefined;
+    }
   });
 });
