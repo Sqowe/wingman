@@ -48,6 +48,16 @@ export interface ToolRunItem {
   details: Record<string, unknown> | null;
   isError: boolean;
   isComplete: boolean;
+  /**
+   * A card restored from the transcript whose `toolResult` has not arrived.
+   *
+   * A restored card is `isComplete` — it is history — but while its result
+   * is missing, the tool may still be running: a transcript read in the
+   * middle of a turn holds the call and not yet its result. Only such a card,
+   * or one that is still running, is taken over by a `tool_execution_start`
+   * for the same call.
+   */
+  awaitingResult?: boolean;
   /** Set when a diff open or apply operation fails for this tool card. */
   diffError: string | null;
 }
@@ -90,7 +100,7 @@ export interface QuestionCardItem {
    */
   status: 'open' | 'answered' | 'dismissed' | 'withdrawn';
   /** Why the host withdrew the card. Only set when `status` is `'withdrawn'`. */
-  withdrawnReason?: 'timeout' | 'sessionReset' | 'agentStopped';
+  withdrawnReason?: 'timeout' | 'sessionReset' | 'agentStopped' | 'answeredElsewhere';
   /**
    * What was sent back, kept for the transcript record. For `select` this is the
    * chosen option's `raw`; for `multiSelect`, the comma-separated indices; for
@@ -194,6 +204,21 @@ export type ChatItem =
 // card's output. `bashExecution` messages (from pi's `bash` RPC command)
 // render as completed bash cards.
 
+/**
+ * The last tool card for a call id — the one a run's events belong to.
+ *
+ * A provider may reuse call ids across turns, and a run that reuses one
+ * has a card of its own: its updates and its end go to that card, not to
+ * the finished card of an earlier turn.
+ */
+function lastToolCard(items: ChatItem[], callId: string): ToolRunItem | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item?.itemKind === 'tool' && item.toolCallId === callId) return item;
+  }
+  return undefined;
+}
+
 /** Build a completed ToolRunItem from an assistant `toolCall` content block. */
 function toolCallBlockToItem(block: Record<string, unknown>): ToolRunItem {
   return {
@@ -207,6 +232,7 @@ function toolCallBlockToItem(block: Record<string, unknown>): ToolRunItem {
     diffError: null,
     isError: false,
     isComplete: true, // historical tool calls are always complete
+    awaitingResult: true, // until the matching toolResult arrives
   };
 }
 
@@ -272,6 +298,7 @@ function appendAgentMessage(
     if (card) {
       // Mutate the already-pushed card in place (same object reference).
       card.finalOutput = output;
+      card.awaitingResult = false;
       card.isError = isError;
       if (details) card.details = details;
     } else {
@@ -477,7 +504,10 @@ interface ChatActions {
   /** Dismiss a card, cancelling the sender's whole questionnaire. */
   dismissQuestionCard: (id: string) => void;
   /** Mark a card withdrawn by the host; sends nothing (the host already settled it). */
-  withdrawQuestionCard: (id: string, reason: 'timeout' | 'sessionReset' | 'agentStopped') => void;
+  withdrawQuestionCard: (
+    id: string,
+    reason: 'timeout' | 'sessionReset' | 'agentStopped' | 'answeredElsewhere',
+  ) => void;
   /** Expand or collapse an answered card's full option list. */
   setQuestionCardExpanded: (id: string, expanded: boolean) => void;
   /** Drop the queued answers App.tsx has just posted. */
@@ -678,6 +708,40 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
     }
 
     case 'tool_execution_start': {
+      // A card for this call may already be there: a transcript restored in
+      // the middle of a turn holds the assistant's `toolCall` block, and it
+      // renders as a card before the tool's own events arrive. The run
+      // takes that card over rather than adding a second one beside it.
+      //
+      // Only an unfinished card is taken over — one that is still running,
+      // or one restored from the transcript whose result has not arrived —
+      // and only the last one: a provider that reuses call ids across turns
+      // must not have a finished card of an earlier turn reopened, whether
+      // it ended with output or without.
+      const callId = String(event.toolCallId ?? '');
+      let existing = -1;
+      if (callId) {
+        for (let i = state.items.length - 1; i >= 0; i--) {
+          const item = state.items[i];
+          if (item?.itemKind !== 'tool' || item.toolCallId !== callId) continue;
+          if (!item.isComplete || item.awaitingResult === true) existing = i;
+          break;
+        }
+      }
+      if (existing !== -1) {
+        const card = state.items[existing] as ToolRunItem;
+        state.items[existing] = {
+          ...card,
+          toolName: String(event.toolName ?? card.toolName),
+          args: (event.args as Record<string, unknown>) ?? card.args,
+          partialOutput: '',
+          finalOutput: null,
+          isError: false,
+          isComplete: false,
+          awaitingResult: false,
+        };
+        break;
+      }
       const run: ToolRunItem = {
         itemKind: 'tool',
         toolCallId: String(event.toolCallId ?? ''),
@@ -695,10 +759,7 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
     }
 
     case 'tool_execution_update': {
-      const run = state.items.find(
-        (i): i is ToolRunItem =>
-          i.itemKind === 'tool' && i.toolCallId === String(event.toolCallId ?? ''),
-      );
+      const run = lastToolCard(state.items, String(event.toolCallId ?? ''));
       if (!run) break;
       // partialResult.content is accumulated (not a delta) — replace, not append.
       const partial = event.partialResult as { content?: unknown } | undefined;
@@ -707,16 +768,16 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
     }
 
     case 'tool_execution_end': {
-      const run = state.items.find(
-        (i): i is ToolRunItem =>
-          i.itemKind === 'tool' && i.toolCallId === String(event.toolCallId ?? ''),
-      );
+      const run = lastToolCard(state.items, String(event.toolCallId ?? ''));
       if (!run) break;
       const result = event.result as { content?: unknown; details?: Record<string, unknown> } | null;
       run.finalOutput = result ? extractTextFromContent(result.content) : null;
       run.details = result?.details ?? null;
       run.isError = Boolean(event.isError);
       run.isComplete = true;
+      // The result is here — a restored card that waited for it does not
+      // wait any more, however it got it.
+      run.awaitingResult = false;
       break;
     }
 
@@ -1000,7 +1061,10 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       };
     }),
 
-  withdrawQuestionCard: (id: string, reason: 'timeout' | 'sessionReset' | 'agentStopped') =>
+  withdrawQuestionCard: (
+    id: string,
+    reason: 'timeout' | 'sessionReset' | 'agentStopped' | 'answeredElsewhere',
+  ) =>
     set((state) => ({
       // No answer is queued: the host settled the request before telling us, so
       // replying would risk a second response reaching pi.

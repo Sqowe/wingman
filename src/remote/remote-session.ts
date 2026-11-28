@@ -99,6 +99,13 @@ export interface RemoteSessionOptions {
   heartbeatIntervalMs?: number;
   /** How long the relay has to answer a ping before the connection is dead. */
   heartbeatTimeoutMs?: number;
+  /**
+   * The device list was sent to the relay — the ids it was told.
+   *
+   * The relay's list is the truth about what the relay allows, and it is
+   * only known from a list that was **sent**.
+   */
+  onAnnounced?: (devices: readonly string[]) => void;
   /** The jitter source — injected so that the tests are deterministic. */
   random?: () => number;
   /** The client factory — injected by the tests. */
@@ -268,6 +275,7 @@ export class RemoteSession {
       ...(this._options.heartbeatTimeoutMs !== undefined
         ? { heartbeatTimeoutMs: this._options.heartbeatTimeoutMs }
         : {}),
+      ...(this._options.onAnnounced ? { onAnnounced: this._options.onAnnounced } : {}),
     });
 
     this._setState('connecting');
@@ -369,9 +377,28 @@ export class RemoteSession {
     return this._send({ op: 'pairFrame', pairId, ct });
   }
 
-  /** Announce the device list to the relay again. */
-  public announceDevices(): boolean {
-    return this._client?.announceDevices() ?? false;
+  /**
+   * Announce the device list to the relay again.
+   *
+   * `devices` is the list to announce — the exact snapshot the caller took.
+   * Without it the client's own list is read, which is right for the
+   * announcement on a new connection and wrong for anything that follows an
+   * await: the list may have changed in the meantime, and the relay would
+   * be told a list the caller never looked at.
+   */
+  public announceDevices(devices?: readonly string[]): boolean {
+    return this._client?.announceDevices(devices) ?? false;
+  }
+
+  /**
+   * Send a sealed frame to one phone.
+   *
+   * The host names the device it is sending to, inside its own room: the
+   * relay refuses a frame for a room the window does not own, and one for a
+   * device that is not connected (protocol.md, rule 8).
+   */
+  public sendFrame(device: string, ct: string): boolean {
+    return this._send({ op: 'frame', room: this._roomId, device, ct });
   }
 
   /**

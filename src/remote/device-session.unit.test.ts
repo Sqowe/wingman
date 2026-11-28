@@ -169,6 +169,8 @@ function makePhone(over: Partial<DeviceSessionOptions> = {}) {
     session,
     sent,
     received,
+    /** The key of the current connection. */
+    key: () => key,
     handshake,
     seal,
     hello,
@@ -626,6 +628,83 @@ describe('DeviceSession — the barriers', () => {
     await phone.session.onFrame(await phone.hello({ cachedUi: BUNDLE.hash }));
     await settle();
     expect((await phone.frames()).map((f) => f['t'])).toEqual(['helloReply']);
+  });
+
+  it('does not send a frame whose seal ended after the phone connected again', async () => {
+    // A message to the phone is being sealed when the phone connects again,
+    // and the seal then succeeds. The frame was sealed under the old key and
+    // counter: it must not go out on the new connection, and the new
+    // connection goes on (§5.3).
+    const held = heldCrypto();
+    const phone = makePhone({ crypto: held.crypto });
+    await phone.handshake();
+    await phone.session.onFrame(await phone.hello({ cachedUi: BUNDLE.hash }));
+    await settle();
+    held.hold();
+    const sending = phone.session.send({ t: 'hostMessage', message: { type: 'agentStatus', running: true } });
+    while (held.waiting() === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    // The phone connects again while the seal waits: the handshake's own
+    // seal goes through.
+    await phone.handshake();
+    const answered = phone.sent.length;
+    held.release();
+    expect(await sending).toBe(false);
+    // Nothing went out after the new connection's answer.
+    expect(phone.sent.length).toBe(answered);
+    expect(phone.closedWith()).toBeUndefined();
+    expect(phone.session.established).toBe(true);
+    // And the new connection works, its counter starting at zero.
+    await phone.session.onFrame(await phone.hello({ cachedUi: BUNDLE.hash }));
+    await settle();
+    expect((await phone.frames()).map((f) => f['t'])).toEqual(['helloReply']);
+  });
+
+  it('lets a greeting\'s frames go before a handshake that arrives meanwhile', async () => {
+    // The phone's frames are handled one at a time: a handshake that
+    // arrives while the greeting is being answered waits for it. The answer
+    // and the bundle go out under the old key **before** the new
+    // connection's answer — never after it (§5.3).
+    const held = heldCrypto();
+    const phone = makePhone({ crypto: held.crypto });
+    await phone.handshake();
+    const oldKey = phone.key();
+    if (!oldKey) throw new Error('the phone has not shaken hands');
+    const before = phone.sent.length;
+    held.hold();
+    // The phone lacks the bundle, so the greeting is answered in two frames.
+    const greeting = phone.session.onFrame(await phone.hello());
+    while (held.waiting() === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    // The phone connects again while the answer to its greeting is sealed.
+    const reconnect = phone.handshake();
+    await settle();
+    // The handshake waits for the greeting: nothing has gone out yet.
+    expect(phone.sent.length).toBe(before);
+    held.release();
+    await Promise.all([greeting, reconnect]);
+    // The old connection's two frames, then the new connection's answer.
+    expect(phone.sent.length).toBe(before + 3);
+    const opened: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const plaintext = await openFrame(
+        crypto,
+        oldKey,
+        i,
+        DIRECTION_HOST_TO_DEVICE,
+        frameAad(ROOM, DEVICE),
+        base64Decode(phone.sent[before + i]!),
+      );
+      opened.push((JSON.parse(fromUtf8(plaintext)) as { t: string }).t);
+    }
+    expect(opened).toEqual(['helloReply', 'bundle']);
+    const answer = parseRemoteHandshakeMessage(
+      JSON.parse(fromUtf8(base64Decode(phone.sent[before + 2]!))),
+    );
+    expect(answer.ok && 'nH' in answer.message).toBe(true);
+    // Nothing of the old connection follows the new answer, and the new
+    // connection has to greet the host itself.
+    expect(await phone.frames()).toEqual([]);
+    expect(phone.session.greeted).toBe(false);
+    expect(phone.closedWith()).toBeUndefined();
   });
 
   it('does not take the greeting for answered when its answer did not leave', async () => {

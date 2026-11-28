@@ -45,6 +45,7 @@ const WITHDRAWN_LABELS: Record<NonNullable<QuestionCardItem['withdrawnReason']>,
   timeout: 'This question expired before it was answered.',
   sessionReset: 'This question was cancelled when the session was replaced.',
   agentStopped: 'This question was cancelled because the agent stopped.',
+  answeredElsewhere: 'This question was answered on your phone.',
 };
 
 /**

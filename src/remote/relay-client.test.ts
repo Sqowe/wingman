@@ -113,6 +113,75 @@ describe('RelayClient — connecting', () => {
     client.close();
   });
 
+  it('announces the list it is given, not the one the store holds a moment later', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    let stored = ['device-a', 'device-b'];
+    const announced: string[][] = [];
+    const { client, welcomes } = makeClient({
+      url: relay.hostUrl(MACHINE),
+      devices: () => stored,
+      onAnnounced: (devices) => announced.push([...devices]),
+    });
+    client.connect();
+    await waitUntil(() => welcomes.length > 0, 'the greeting');
+    await waitUntil(() => (relay?.hostOps.length ?? 0) >= 2, 'the host’s two ops');
+    // The caller took its snapshot; the store moves on before it is sent.
+    const snapshot = ['device-a'];
+    stored = ['device-c'];
+    expect(client.announceDevices(snapshot)).toBe(true);
+    // A change to the caller's array afterwards changes nothing.
+    snapshot.push('device-z');
+    await waitUntil(() => (relay?.hostOps.length ?? 0) >= 3, 'the new list');
+    expect(relay?.hostOps[2]).toMatchObject({ op: 'devices', machine: MACHINE, devices: ['device-a'] });
+    expect(announced).toEqual([['device-a', 'device-b'], ['device-a']]);
+    client.close();
+  });
+
+  it('announces an empty list when it is given one', async () => {
+    // Every phone was revoked: an empty snapshot is a list, not an unknown one.
+    relay = await MockRelay.start({ token: TOKEN });
+    const announced: string[][] = [];
+    const { client, welcomes } = makeClient({
+      url: relay.hostUrl(MACHINE),
+      devices: () => ['device-a'],
+      onAnnounced: (devices) => announced.push([...devices]),
+    });
+    client.connect();
+    await waitUntil(() => welcomes.length > 0, 'the greeting');
+    await waitUntil(() => (relay?.hostOps.length ?? 0) >= 2, 'the host’s two ops');
+    expect(client.announceDevices([])).toBe(true);
+    await waitUntil(() => (relay?.hostOps.length ?? 0) >= 3, 'the empty list');
+    expect(relay?.hostOps[2]).toMatchObject({ op: 'devices', devices: [] });
+    expect(announced).toEqual([['device-a'], []]);
+    client.close();
+  });
+
+  it('does not record a list that could not be sent', () => {
+    // No connection: the relay was told nothing, so nothing is recorded.
+    const announced: string[][] = [];
+    const { client } = makeClient({ onAnnounced: (devices) => announced.push([...devices]) });
+    expect(client.announceDevices(['device-a'])).toBe(false);
+    expect(announced).toEqual([]);
+  });
+
+  it('does not announce a list that is not known', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const announced: string[][] = [];
+    const { client, welcomes } = makeClient({
+      url: relay.hostUrl(MACHINE),
+      devices: () => undefined,
+      onAnnounced: (devices) => announced.push([...devices]),
+    });
+    client.connect();
+    await waitUntil(() => welcomes.length > 0, 'the greeting');
+    await waitUntil(() => (relay?.hostOps.length ?? 0) >= 1, 'the open');
+    expect(client.announceDevices()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(relay?.hostOps.map((op) => op.op)).toEqual(['open']);
+    expect(announced).toEqual([]);
+    client.close();
+  });
+
   it('binds the machine it names in the query', async () => {
     relay = await MockRelay.start({ token: TOKEN });
     const { client, welcomes } = makeClient({ url: relay.hostUrl(MACHINE) });

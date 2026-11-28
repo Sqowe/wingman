@@ -290,6 +290,120 @@ describe('tool execution', () => {
     dispatch({ type: 'tool_execution_start', toolCallId: 'd', toolName: 'edit', args: {} });
     expect(onlyTool().diffError).toBeNull();
   });
+
+  it('takes over the card a restored transcript drew for a running call', () => {
+    // A transcript read in the middle of a turn holds the assistant's
+    // `toolCall` block, and draws a card for it; the tool's own events
+    // arrive after it. The run takes that card over — one card, not two
+    // (Remote Control catch-up, §6.3).
+    useChatStore.getState().setMessages([
+      { role: 'user', content: 'run it', timestamp: 1 },
+      {
+        role: 'assistant',
+        timestamp: 2,
+        content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'sleep 9' } }],
+      },
+    ]);
+    dispatch({ type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: { command: 'sleep 9' } });
+    expect(onlyTool().isComplete).toBe(false);
+    dispatch({
+      type: 'tool_execution_end',
+      toolCallId: 'c1',
+      toolName: 'bash',
+      result: { content: textContent('done') },
+      isError: false,
+    });
+    const tool = onlyTool();
+    expect(tool.isComplete).toBe(true);
+    expect(tool.finalOutput).toBe('done');
+  });
+
+  it('does not reopen a finished card that shares the call id', () => {
+    // A finished card has its output: a later run that reuses the id gets a
+    // card of its own.
+    dispatch(
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+      { type: 'tool_execution_end', toolCallId: 'c1', result: { content: textContent('first') }, isError: false },
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+    );
+    const tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools).toHaveLength(2);
+    expect(tools[0]!.finalOutput).toBe('first');
+    expect(tools[1]!.isComplete).toBe(false);
+  });
+
+  it('does not reopen a finished card that ended without output', () => {
+    // A run that ended with no result has no output — and it is finished
+    // all the same: a later run that reuses the id gets a card of its own.
+    dispatch(
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+      { type: 'tool_execution_end', toolCallId: 'c1', result: null, isError: true },
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+    );
+    const tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools).toHaveLength(2);
+    expect(tools[0]!.isComplete).toBe(true);
+    expect(tools[0]!.finalOutput).toBeNull();
+    expect(tools[1]!.isComplete).toBe(false);
+  });
+
+  it('does not take over a restored card whose result is there', () => {
+    // A restored call with its result is history, not a run that is going.
+    useChatStore.getState().setMessages([
+      {
+        role: 'assistant',
+        timestamp: 2,
+        content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }],
+      },
+      { role: 'toolResult', toolCallId: 'c1', content: [], isError: false, timestamp: 3 },
+    ]);
+    dispatch({ type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} });
+    const tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools).toHaveLength(2);
+    expect(tools[0]!.isComplete).toBe(true);
+  });
+
+  it('does not take over a restored card that got its result from the end event', () => {
+    // A restored call whose run's start was not seen: its end arrives
+    // alone, and the card is finished with it.
+    useChatStore.getState().setMessages([
+      {
+        role: 'assistant',
+        timestamp: 2,
+        content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }],
+      },
+    ]);
+    dispatch(
+      { type: 'tool_execution_end', toolCallId: 'c1', result: { content: textContent('first') }, isError: false },
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+    );
+    const tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools).toHaveLength(2);
+    expect(tools[0]!.finalOutput).toBe('first');
+    expect(tools[1]!.isComplete).toBe(false);
+  });
+
+  it('gives a run that reuses a call id its own updates and its end', () => {
+    dispatch(
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+      { type: 'tool_execution_end', toolCallId: 'c1', result: { content: textContent('first') }, isError: false },
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+      { type: 'tool_execution_update', toolCallId: 'c1', partialResult: { content: textContent('so far') } },
+    );
+    let tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools[1]!.partialOutput).toBe('so far');
+    dispatch({
+      type: 'tool_execution_end',
+      toolCallId: 'c1',
+      result: { content: textContent('second') },
+      isError: false,
+    });
+    tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    // The earlier card keeps its own output.
+    expect(tools[0]!.finalOutput).toBe('first');
+    expect(tools[1]!.finalOutput).toBe('second');
+    expect(tools[1]!.isComplete).toBe(true);
+  });
 });
 
 // ─── Diff error (Phase 4) ───────────────────────────────────────────────────────

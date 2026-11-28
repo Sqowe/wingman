@@ -395,16 +395,22 @@ export interface UiDialogMessage {
 
 /**
  * Sent by the host to withdraw a pending question card — pi's own timeout fired,
- * the session was reset, or the agent went away.  The card stops accepting input
- * and collapses to a note that the question expired.  The host has already
- * answered (or deliberately suppressed) the underlying request by this point, so
- * the webview must NOT send an answer for this id afterwards.
+ * the session was reset, the agent went away, or another surface answered it.
+ * The card stops accepting input and collapses to a note that the question
+ * expired.  The host has already answered (or deliberately suppressed) the
+ * underlying request by this point, so the webview must NOT send an answer for
+ * this id afterwards.
  */
 export interface UiDialogCancelMessage {
   type: 'uiDialogCancel';
   id: string;
-  /** Why the card was withdrawn, for the note left in the transcript. */
-  reason: 'timeout' | 'sessionReset' | 'agentStopped';
+  /**
+   * Why the card was withdrawn, for the note left in the transcript.
+   *
+   * `answeredElsewhere` means the question was answered on another surface —
+   * a phone, in Remote Control — and this card is only being withdrawn now.
+   */
+  reason: 'timeout' | 'sessionReset' | 'agentStopped' | 'answeredElsewhere';
 }
 
 /**

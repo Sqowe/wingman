@@ -120,6 +120,14 @@ export interface RelayClientOptions {
   /** How long the relay has to answer a ping before the connection is dead. */
   heartbeatTimeoutMs?: number;
   events?: RelayClientEvents;
+  /**
+   * The device list was sent to the relay — the ids it was told.
+   *
+   * The relay's list is the truth about what the relay allows, and it is
+   * only known from a list that was **sent**: the announcement on a new
+   * connection and the one after a change.
+   */
+  onAnnounced?: (devices: readonly string[]) => void;
   /** Where the client's own lines go — the extension's output channel. */
   log?: (line: string) => void;
 }
@@ -191,11 +199,7 @@ export class RelayClient {
         // has; announcing an empty one would drop every paired phone.
         this._log('the device list is not known — it is not announced');
       } else {
-        this._send({
-          op: 'devices',
-          machine: this._options.machine,
-          devices: [...devices],
-        });
+        this._announce(devices);
       }
       this._options.events?.onReady?.();
       this._armWelcomeTimer();
@@ -271,18 +275,34 @@ export class RelayClient {
    * has not been told about, and the phone wants to connect the moment it
    * has its key.
    */
-  public announceDevices(): boolean {
-    const devices = this._options.devices();
-    if (devices === undefined) {
+  public announceDevices(devices?: readonly string[]): boolean {
+    // The list the caller took is announced — the exact ids it decided on —
+    // so that the relay is told what the caller meant to tell it, even when
+    // the store has changed in the meantime.
+    const list = devices ?? this._options.devices();
+    if (list === undefined) {
       // The list is not known: the relay keeps the one it has.
       this._log('the device list is not known — it is not announced');
       return false;
     }
-    return this.send({
+    return this._announce(list);
+  }
+
+  /**
+   * Send the device list to the relay, and record it when it went.
+   *
+   * The relay's list is the truth about what the relay allows, and it is
+   * only known from a list that was **sent**: a list that could not be sent
+   * is not a list the relay has.
+   */
+  private _announce(devices: readonly string[]): boolean {
+    const sent = this.send({
       op: 'devices',
       machine: this._options.machine,
       devices: [...devices],
     });
+    if (sent) this._options.onAnnounced?.([...devices]);
+    return sent;
   }
 
   /**

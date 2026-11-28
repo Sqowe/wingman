@@ -660,6 +660,16 @@ describe('QuestionCard — settled record', () => {
     expect(screen.getByText('Expired')).toBeInTheDocument();
   });
 
+  it('names the reason for a withdrawal answered on the phone', () => {
+    const { rerender } = renderCard(SELECT_DIALOG);
+    useChatStore.getState().withdrawQuestionCard('req-1', 'answeredElsewhere');
+    rerender();
+    expect(screen.getByText('This question was answered on your phone.')).toBeInTheDocument();
+    // Nothing was sent: the phone's answer already settled the request.
+    expect(answers()).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+  });
+
   it('does not offer to expand when there is nothing more to show', () => {
     // A single-option card has no "other options" to reveal.
     const { rerender } = renderCard({
