@@ -34,7 +34,8 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { sha256Hex, utf8, type RemoteCrypto } from '../shared/remote-crypto';
+import { sha256Hex, type RemoteCrypto } from '../shared/remote-crypto';
+import { packUiContainer } from '../shared/remote-ui-container';
 import type { RemoteUiBundle, RemoteUiProvider } from './device-session';
 
 /**
@@ -104,7 +105,9 @@ export class RemoteUiBundleProvider implements RemoteUiProvider {
     try {
       const js = await readFile(path.join(this._options.dir, REMOTE_UI_JS_FILE), 'utf8');
       const css = await readFile(path.join(this._options.dir, REMOTE_UI_CSS_FILE), 'utf8');
-      const container = utf8(JSON.stringify({ js, css }));
+      // The phone reads the container back with `readUiContainer` — one
+      // module packs and reads it, so the two ends cannot drift apart.
+      const container = packUiContainer({ js, css });
       const compressed = await gzipAsync(Buffer.from(container), { level: 9 });
       return {
         version: this._options.version,

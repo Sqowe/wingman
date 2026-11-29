@@ -590,6 +590,30 @@ export async function importAesKey(crypto: RemoteCrypto, raw: Uint8Array): Promi
 }
 
 /**
+ * Import a device key on the phone: **non-extractable**, and good for one
+ * thing only — deriving the session keys of its connections.
+ *
+ * The device key is the one secret a phone holds. Imported this way, the
+ * page's own code cannot read it back out of the key store — not the loader,
+ * and not a UI that has gone wrong — and the key can be kept in IndexedDB as
+ * a key object rather than as bytes (design doc §5.2). The session key is
+ * then derived with the platform's HKDF, the only path a key that cannot be
+ * exported allows ({@link hkdfSha256FromKey}).
+ */
+export async function importDeviceKey(
+  crypto: RemoteCrypto,
+  raw: Uint8Array,
+): Promise<RemoteCryptoKey> {
+  if (raw.length !== REMOTE_DEVICE_KEY_BYTES) {
+    throw new RemoteCryptoError(
+      'bad-key-material',
+      `a device key is ${REMOTE_DEVICE_KEY_BYTES} bytes, got ${raw.length}`,
+    );
+  }
+  return crypto.subtle.importKey('raw', raw, { name: 'HKDF' }, false, ['deriveBits']);
+}
+
+/**
  * Derive the per-connection session key.
  *
  * Accepts either raw keying material (the host's device key) or a
