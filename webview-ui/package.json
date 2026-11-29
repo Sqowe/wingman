@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && npm run build:loader",
+    "build": "vite build && npm run build:remote && npm run build:loader",
+    "build:remote": "vite build -c vite.config.remote.ts && node scripts/check-remote-build.mjs",
     "build:loader": "vite build -c vite.config.loader.ts && vite build -c vite.config.sw.ts && node scripts/check-loader-build.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.sw.json",

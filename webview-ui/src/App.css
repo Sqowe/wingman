@@ -1351,6 +1351,11 @@ code {
   color: var(--vscode-descriptionForeground);
 }
 
+/* An answer the phone could not send: the card is open again. */
+.question-card__note--error {
+  color: var(--vscode-errorForeground);
+}
+
 /* ── Options ── */
 
 .question-card__options {

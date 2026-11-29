@@ -13,6 +13,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // both environments (vitest 1.x doesn't support per-project plugins).
 export default defineConfig({
   plugins: [react()],
+  // The tests run the VS Code build's app; the phone's own modules are
+  // tested directly (src/globals.d.ts).
+  define: {
+    __WINGMAN_REMOTE__: 'false',
+  },
   test: {
     globals: true,
     environment: 'jsdom',           // default; overridden per glob below

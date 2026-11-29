@@ -2081,3 +2081,117 @@ describe('WingmanViewProvider — each surface its own answer', () => {
     expect(channel.withdrawDialog).toHaveBeenCalledWith('req-1', undefined, 'answeredElsewhere');
   });
 });
+
+describe('WingmanViewProvider — the echo of a prompt', () => {
+  // pi reports every prompt it takes as a user message. The surface that
+  // sent the prompt shows it the moment it sends it, so pi's echo goes to
+  // every surface but that one (design doc §15.14).
+  function withChannel() {
+    const resolved = resolveProvider();
+    const channel = {
+      post: vi.fn(),
+      postTo: vi.fn(),
+      agentEvent: vi.fn(),
+      withdrawDialog: vi.fn(),
+      resetSession: vi.fn(),
+    };
+    resolved.provider.setPhoneChannel(channel);
+    resolved.postMessage.mockClear();
+    return { ...resolved, channel };
+  }
+
+  const userStart = { type: 'message_start', message: { role: 'user', content: 'hi', timestamp: 1 } };
+  const userEnd = { type: 'message_end', message: { role: 'user', content: 'hi', timestamp: 1 } };
+  const assistantStart = { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 2 } };
+
+  /** The pi events the panel was posted, by type and role. */
+  function panelEvents(postMessage: ReturnType<typeof vi.fn>): string[] {
+    return postMessage.mock.calls
+      .map((call) => call[0] as { type: string; event?: { type: string; message?: { role?: string } } })
+      .filter((m) => m.type === 'agentEvent')
+      .map((m) => `${m.event?.type}:${m.event?.message?.role ?? ''}`);
+  }
+
+  /** What the phones were given, with whom each event skipped. */
+  function phoneEvents(channel: { agentEvent: ReturnType<typeof vi.fn> }): string[] {
+    return channel.agentEvent.mock.calls.map((call) => {
+      const event = call[0] as { type: string; message?: { role?: string } };
+      const skip = (call[1] as { skipDevice?: string } | undefined)?.skipDevice;
+      return `${event.type}:${event.message?.role ?? ''}${skip ? ` skip ${skip}` : ''}`;
+    });
+  }
+
+  it('does not send the panel the echo of its own prompt — and sends it to the phones', async () => {
+    const { provider, sendMessage, postMessage, channel } = withChannel();
+    sendMessage({ type: 'sendPrompt', text: 'hi' });
+    await flushMicrotasks();
+
+    for (const event of [userStart, userEnd, assistantStart]) provider.postAgentEvent(event as never);
+
+    expect(panelEvents(postMessage)).toEqual(['message_start:assistant']);
+    expect(phoneEvents(channel)).toEqual(['message_start:user', 'message_end:user', 'message_start:assistant']);
+  });
+
+  it("sends the panel the echo of a phone's prompt — and not that phone", async () => {
+    const { provider, postMessage, channel } = withChannel();
+    provider.handleRemoteClientMessage('device-1', { type: 'sendPrompt', text: 'hi' });
+    await flushMicrotasks();
+
+    for (const event of [userStart, userEnd, assistantStart]) provider.postAgentEvent(event as never);
+
+    expect(panelEvents(postMessage)).toEqual(['message_start:user', 'message_end:user', 'message_start:assistant']);
+    expect(phoneEvents(channel)).toEqual([
+      'message_start:user skip device-1',
+      'message_end:user skip device-1',
+      'message_start:assistant',
+    ]);
+  });
+
+  it('sends every surface a user message no surface sent — a pi extension\'s', () => {
+    const { provider, postMessage, channel } = withChannel();
+
+    provider.postAgentEvent(userStart as never);
+
+    expect(panelEvents(postMessage)).toEqual(['message_start:user']);
+    expect(phoneEvents(channel)).toEqual(['message_start:user']);
+  });
+
+  it('waits for no echo of a prompt it refused', async () => {
+    const { provider, controller, postMessage } = withChannel();
+    controller.isStreaming = true;
+    provider.handleRemoteClientMessage('device-1', { type: 'sendPrompt', text: 'hi' });
+    await flushMicrotasks();
+    controller.isStreaming = false;
+    // The panel's own prompt, sent after the refusal.
+    controller.sendPrompt.mockClear();
+
+    provider.postAgentEvent(userStart as never);
+
+    expect(panelEvents(postMessage)).toEqual(['message_start:user']);
+  });
+
+  it('waits for no echo of a prompt pi did not take', async () => {
+    const { provider, controller, sendMessage, postMessage } = withChannel();
+    controller.sendPrompt.mockRejectedValueOnce(new Error('pi refused'));
+    const error = vi.spyOn(vscode.window, 'showErrorMessage').mockResolvedValue(undefined);
+    sendMessage({ type: 'sendPrompt', text: 'hi' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    provider.postAgentEvent(userStart as never);
+
+    expect(panelEvents(postMessage)).toEqual(['message_start:user']);
+    error.mockRestore();
+  });
+
+  it('waits for no echo past the end of a run — a command pi handles without one', async () => {
+    const { provider, sendMessage, postMessage } = withChannel();
+    sendMessage({ type: 'sendPrompt', text: '/an-extension-command' });
+    await flushMicrotasks();
+
+    provider.postAgentEvent({ type: 'agent_end', messages: [] } as never);
+    provider.postAgentEvent(userStart as never);
+
+    expect(panelEvents(postMessage)).toEqual(['agent_end:', 'message_start:user']);
+  });
+});

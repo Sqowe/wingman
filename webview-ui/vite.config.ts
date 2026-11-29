@@ -9,6 +9,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   plugins: [react()],
 
+  // The VS Code build: the phone's branches are dropped (src/globals.d.ts).
+  define: {
+    __WINGMAN_REMOTE__: 'false',
+  },
+
   resolve: {
     alias: {
       // Allows both the host and the webview to import from the same

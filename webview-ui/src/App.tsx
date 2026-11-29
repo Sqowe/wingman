@@ -8,7 +8,7 @@
  */
 import React, { useEffect, useRef, useCallback, useState } from 'react';
 import type { HostMessage, PiStatus, AttachedImage, InstructionFileEntry, InstructionFilesInfo, AgentMemoryInfo } from '@shared/messages';
-import { vscode } from './vscodeApi';
+import { vscode, onHostMessage } from './vscodeApi';
 import { useChatStore, normalizeShowViewDiffButton } from './store';
 import { useDialogOutbox } from './store/useDialogOutbox';
 import type { UiWidget } from './store';
@@ -25,6 +25,7 @@ const PROMPT_REJECTED_LABELS: Record<string, string> = {
   'too-large':    'Prompt is too large.',
   'busy':         'The agent is working — wait for it to finish.',
   'error':        'Send failed — the agent may have stopped. Try again.',
+  'not-sent':     'Not sent — the phone is not connected to the computer. Try again in a moment.',
 };
 
 export default function App() {
@@ -108,8 +109,7 @@ export default function App() {
   useEffect(() => {
     vscode.postMessage({ type: 'ready' });
 
-    const handler = (event: MessageEvent<HostMessage>) => {
-      const msg = event.data;
+    const handler = (msg: HostMessage) => {
       switch (msg.type) {
         case 'piStatus':
           setPiStatus(msg.status);
@@ -262,8 +262,9 @@ export default function App() {
       }
     };
 
-    window.addEventListener('message', handler);
-    return () => window.removeEventListener('message', handler);
+    // The host's messages, through the surface's own channel: the webview's
+    // window in VS Code, the loader on the phone (vscodeApi.ts).
+    return onHostMessage(handler);
   }, [scheduleFlush, flushEvents]);
 
   // Deliver question-card answers the store has queued (see useDialogOutbox).
@@ -290,6 +291,8 @@ export default function App() {
   // still covers the case where the view frame itself has focus, because that
   // never reaches the webview at all.
   useEffect(() => {
+    // The phone does not start sessions (design doc §1): no shortcut there.
+    if (__WINGMAN_REMOTE__) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.altKey && e.code === 'KeyN') {
         e.preventDefault();
@@ -390,7 +393,8 @@ export default function App() {
           commandsLoaded={commandsLoaded}
           prefillText={uiEditorText}
           onPrefillConsumed={() => setUiEditorText(null)}
-          supportsImages={supportsImages}
+          // Images from the phone are not in v1 (design doc §14).
+          supportsImages={__WINGMAN_REMOTE__ ? false : supportsImages}
           modelName={modelName}
           onSend={handleSend}
         />
@@ -461,7 +465,10 @@ function PiStatusBanner({
     memoryTotal > 0 ? ` · ${memoryTotal} ${memoryTotal === 1 ? 'memory' : 'memories'}` : '';
   const countSuffix = `${instructionSuffix}${memorySuffix}`;
 
-  const canOpenPopover = status.kind === 'found' || status.kind === 'version-warning';
+  // The panel lists files and folders on the computer, and opens them there:
+  // nothing a phone can do (design doc §6.2).
+  const canOpenPopover =
+    !__WINGMAN_REMOTE__ && (status.kind === 'found' || status.kind === 'version-warning');
 
   const bannerClass =
     status.kind === 'version-warning'
@@ -492,7 +499,9 @@ function PiStatusBanner({
         ) : (
           <span><strong>pi {status.version}</strong> ready{countSuffix}</span>
         )}
-        <span className="status-banner__chevron" aria-hidden="true">{popoverOpen ? '▾' : '▸'}</span>
+        {canOpenPopover && (
+          <span className="status-banner__chevron" aria-hidden="true">{popoverOpen ? '▾' : '▸'}</span>
+        )}
       </div>
 
       {popoverOpen && (

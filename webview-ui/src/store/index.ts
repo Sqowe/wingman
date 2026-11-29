@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import type { RpcEvent } from '../../../src/agent/transport';
 import type { PiCommand, ModelState, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogOption, SessionStats, PairingCodeMessage, PairingCodeStatus } from '../../../src/shared/messages';
 import { buildMultiSelectReply } from '../../../src/shared/dialog-options';
+import { REMOTE_TRANSCRIPT_CUT_ROLE } from '../../../src/shared/remote-allow-list';
 
 // ─── Domain types ─────────────────────────────────────────────────────────────
 
@@ -101,6 +102,11 @@ export interface QuestionCardItem {
   status: 'open' | 'answered' | 'dismissed' | 'withdrawn';
   /** Why the host withdrew the card. Only set when `status` is `'withdrawn'`. */
   withdrawnReason?: 'timeout' | 'sessionReset' | 'agentStopped' | 'answeredElsewhere';
+  /**
+   * The phone could not hand the last answer to the computer: the card is
+   * open again, and says so (design doc §15.14). Shown only while open.
+   */
+  notSent?: boolean;
   /**
    * What was sent back, kept for the transcript record. For `select` this is the
    * chosen option's `raw`; for `multiSelect`, the comma-separated indices; for
@@ -255,6 +261,21 @@ function appendAgentMessage(
     const content = msg['content'];
     const text = typeof content === 'string' ? content : extractTextFromContent(content);
     items.push({ itemKind: 'user', id: nextId(), text, timestamp });
+    return;
+  }
+
+  // The phone's transcript leaves the oldest messages out when it is too
+  // long to send, and says so in their place (remote-allow-list.ts).
+  if (role === REMOTE_TRANSCRIPT_CUT_ROLE) {
+    const omitted = typeof msg['omitted'] === 'number' ? msg['omitted'] : 0;
+    items.push({
+      itemKind: 'system',
+      id: nextId(),
+      text:
+        `${omitted} earlier message${omitted === 1 ? '' : 's'} of this conversation ` +
+        `${omitted === 1 ? 'is' : 'are'} not shown on the phone — the whole conversation is in VS Code.`,
+      level: 'info',
+    });
     return;
   }
 
@@ -463,6 +484,12 @@ interface ChatActions {
    * host re-posts open cards when the webview reloads.
    */
   addQuestionCard: (dialog: UiDialogMessage) => void;
+  /**
+   * The answer to a card did not reach the computer — the phone's channel
+   * could not send it. The card is open again, with what was picked or typed
+   * kept, so that it can be answered again.
+   */
+  reopenQuestionCard: (id: string) => void;
   /** Toggle one option on a multiSelect card. No-op unless the card is open. */
   toggleQuestionOption: (id: string, index: number) => void;
   /**
@@ -578,6 +605,27 @@ function extractTextFromContent(content: unknown): string {
     .join('');
 }
 
+/**
+ * A user turn from pi's record of a user message — the transcript's, or the
+ * echo of a prompt typed on the other surface.
+ */
+function userItemFrom(msg: Record<string, unknown>): UserItem | undefined {
+  const content = msg['content'];
+  const text = typeof content === 'string' ? content : extractTextFromContent(content);
+  const imageCount = Array.isArray(content)
+    ? content.filter((c) => typeof c === 'object' && c !== null && (c as { type?: unknown }).type === 'image').length
+    : 0;
+  if (!text && imageCount === 0) return undefined;
+  const timestamp = typeof msg['timestamp'] === 'number' ? msg['timestamp'] : Date.now();
+  return {
+    itemKind: 'user',
+    id: nextId(),
+    text,
+    ...(imageCount ? { imageCount } : {}),
+    timestamp,
+  };
+}
+
 function applyEvent(state: ChatState, event: RpcEvent): void {
   switch (event.type) {
     case 'agent_start':
@@ -591,6 +639,16 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
 
     case 'message_start': {
       const msg = event.message as { role?: string; timestamp?: number } | undefined;
+      if (msg?.role === 'user') {
+        // A prompt typed on the other surface — the phone, or VS Code on the
+        // phone — shown from pi's own record of it. The host does not send a
+        // surface pi's echo of its own prompt: that one is on screen from
+        // the moment it was sent (design doc §15.14).
+        state.items = state.items.filter((i) => i.itemKind !== 'summary');
+        const user = userItemFrom(event.message as Record<string, unknown>);
+        if (user) state.items.push(user);
+        break;
+      }
       if (msg?.role === 'assistant') {
         const id = nextId();
         state._currentAssistantId = id;
@@ -949,6 +1007,18 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       };
       return { items: [...state.items, card] };
     }),
+
+  reopenQuestionCard: (id: string) =>
+    set((state) => ({
+      items: state.items.map((item) => {
+        if (item.itemKind !== 'question' || item.id !== id) return item;
+        // Only a card this surface settled itself: one the host withdrew is
+        // closed for good.
+        if (item.status !== 'answered' && item.status !== 'dismissed') return item;
+        const { answer: _answer, ...rest } = item;
+        return { ...rest, status: 'open', notSent: true };
+      }),
+    })),
 
   toggleQuestionOption: (id: string, index: number) =>
     set((state) => ({

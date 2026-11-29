@@ -149,8 +149,13 @@ export const REMOTE_CATCHUP_TIMEOUT_MS = 30_000;
 export interface PhoneChannel {
   /** Send one host message to the phones. */
   post(message: HostMessage): void;
-  /** One pi event happened — the phone's copy is batched and truncated. */
-  agentEvent(event: RpcEvent): void;
+  /**
+   * One pi event happened — the phone's copy is batched and truncated.
+   *
+   * `skipDevice` is a phone the event is not sent to: pi's echo of that
+   * phone's own prompt (§15.14).
+   */
+  agentEvent(event: RpcEvent, options?: { skipDevice?: string }): void;
   /** Send one host message to one phone — a reply to its own request. */
   postTo(deviceId: string, message: HostMessage): void;
   /**
@@ -505,7 +510,7 @@ export class ViewHub {
    * The event goes into the catch-up buffer — a phone that joins now needs
    * it — and into the queue of every phone.
    */
-  public agentEvent(event: RpcEvent): void {
+  public agentEvent(event: RpcEvent, options: { skipDevice?: string } = {}): void {
     const seq = ++this._seq;
     this._buffer.accept(event as Record<string, unknown>);
     const copy = eventForPhone(event as Record<string, unknown>, this._toolOutputLimit);
@@ -513,7 +518,11 @@ export class ViewHub {
     // say — is in the buffer's hands only.
     if (!copy) return;
     const message: HostMessage = { type: 'agentEvent', event: copy };
-    for (const state of this._phones.values()) {
+    for (const [deviceId, state] of this._phones) {
+      // pi's echo of a phone's own prompt is not sent back to it: the phone
+      // shows its prompt the moment it sends it (§15.14). The buffer keeps
+      // it all the same — a phone that joins later is given it.
+      if (deviceId === options.skipDevice) continue;
       // Only a phone that is live, or being caught up, is queued for: a
       // phone that has not opened the room is given everything by its
       // catch-up, and a queue that fills while it waits would only lose

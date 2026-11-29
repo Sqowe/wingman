@@ -185,7 +185,12 @@ export interface AgentEventMessage {
  */
 export interface PromptRejectedMessage {
   type: 'promptRejected';
-  reason: 'rate-limited' | 'in-flight' | 'too-large' | 'busy' | 'error';
+  /**
+   * Why the prompt did not go to pi. `not-sent` is the phone's own: its
+   * channel could not hand the prompt to the computer at all — the host
+   * never saw it, and never sends this reason (design doc §15.14).
+   */
+  reason: 'rate-limited' | 'in-flight' | 'too-large' | 'busy' | 'error' | 'not-sent';
 }
 
 /**

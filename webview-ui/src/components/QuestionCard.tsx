@@ -49,6 +49,24 @@ const WITHDRAWN_LABELS: Record<NonNullable<QuestionCardItem['withdrawnReason']>,
 };
 
 /**
+ * The note for a card the host took back, in the words of the surface that
+ * shows it.
+ *
+ * "Answered elsewhere" is another surface, and the phone runs this same app
+ * (design doc §15.13): in VS Code it was a phone; on a phone it was VS Code
+ * or another paired phone — the host does not say which.
+ */
+export function withdrawnLabel(
+  reason: NonNullable<QuestionCardItem['withdrawnReason']>,
+  onPhone: boolean = __WINGMAN_REMOTE__,
+): string {
+  if (reason === 'answeredElsewhere' && onPhone) {
+    return 'This question was answered in VS Code or on another phone.';
+  }
+  return WITHDRAWN_LABELS[reason];
+}
+
+/**
  * Memoized on `item`: MessageList's memoized `Row` receives the whole `items`
  * array, so it re-renders on any store change — including every streaming delta.
  * A settled card in a long transcript has no reason to re-render for that. The
@@ -87,7 +105,14 @@ export const QuestionCard = React.memo(function QuestionCard({ item }: Props) {
 
       {item.status === 'withdrawn' && item.withdrawnReason && (
         <p className="question-card__note" role="status">
-          {WITHDRAWN_LABELS[item.withdrawnReason]}
+          {withdrawnLabel(item.withdrawnReason)}
+        </p>
+      )}
+
+      {isOpen && item.notSent && (
+        <p className="question-card__note question-card__note--error" role="alert">
+          Your answer was not sent — the phone is not connected to the computer. Answer again when
+          it is back.
         </p>
       )}
 

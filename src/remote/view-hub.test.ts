@@ -309,6 +309,23 @@ describe('the ViewHub', () => {
     expect((sent[0] as Extract<RemoteInnerMessage, { t: 'hostBatch' }>).messages.length).toBe(3);
   });
 
+  it("does not send a phone pi's echo of its own prompt, and sends it to the others", async () => {
+    const { hub, sessions, fromPhone } = makeHub();
+    await fromPhone('device-1');
+    await fromPhone('device-2');
+    const echo = { type: 'message_start', message: { role: 'user', content: 'hi', timestamp: 1 } };
+
+    hub.agentEvent(echo as never, { skipDevice: 'device-1' });
+    await sleep(120);
+
+    expect(batches(sessions.get('device-1')!)).toEqual([]);
+    const other = batches(sessions.get('device-2')!);
+    expect(other).toHaveLength(1);
+    expect((other[0]?.[0] as { event?: { type?: string } } | undefined)?.event?.type).toBe(
+      'message_start',
+    );
+  });
+
   it('sends an event to a phone once', async () => {
     const { hub, sessions, connect } = makeHub();
     await connect('device-1');

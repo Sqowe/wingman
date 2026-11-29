@@ -13,12 +13,15 @@ event stream natively in a webview, and wires pi's `edit` tool into VS Code's di
 > [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) is the authoritative design source;
 > see its milestone table for per-phase as-built notes.
 >
-> Build & test: `npm run build` (esbuild host + Vite webview), `npm test` (host vitest +
-> webview vitest), `npm run typecheck`. Currently 1608 host + 341 webview unit tests.
+> Build & test: `npm run build` (esbuild host + Vite webview, the phone's UI and its loader),
+> `npm test` (host vitest + webview vitest), `npm run typecheck`. Currently 1680 host + 450
+> webview unit tests.
 >
 > **Remote Control** — continuing the session that is open in VS Code from a phone or another
-> browser — is in progress: the crypto and the protocol, the host's connection, the pairing and the
-> phones' side of the session are built (stages 1, 3a, 3b, 3c). The design is
+> browser — is in progress: the crypto and the protocol, the host's connection, the pairing, the
+> phones' side of the session and the phone page are built (stages 1, 3a, 3b, 3c, 4). The phone's
+> UI builds into `dist/remote/` (shipped in the VSIX); the loader into `dist/remote-loader/`,
+> which the relay's `npm run copy:loader` takes. The design is
 > [docs/design/remote-control.md](docs/design/remote-control.md); the relay the user runs
 > themselves lives in a **separate repository**, `~/src/wingman-relay`.
 

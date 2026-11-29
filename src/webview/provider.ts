@@ -132,6 +132,19 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   /** True while a prompt is in-flight — prevents concurrent sends. */
   private _promptInFlight = false;
   /**
+   * The surface whose prompt went to pi and has not been echoed yet.
+   *
+   * pi reports every prompt it takes as a user message. The surface that
+   * sent the prompt shows it the moment it sends it, so pi's echo is not
+   * sent back to it — and it goes to every other surface, which shows it
+   * from pi's own record (§15.14). The host lets one prompt through at a
+   * time and none while a turn runs, so the first user message after a
+   * prompt is that prompt's echo.
+   */
+  private _echoOwner: PromptOrigin | undefined;
+  /** The owner of the echo whose `message_end` is still to come. */
+  private _echoEndOwner: PromptOrigin | undefined;
+  /**
    * The pairing cards, by attempt id — the latest state of each.
    *
    * A pairing may be begun while the chat panel is closed, or before React
@@ -1257,10 +1270,17 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * Forwards the raw event to the webview for rendering.
    */
   public postAgentEvent(event: RpcEvent): void {
+    // pi's echo of a surface's own prompt does not go back to that surface.
+    const owner = this._echoOwnerOf(event);
+
     // The phones' copy is batched and truncated, and the event goes into
     // the catch-up buffer whatever the webview is doing — a phone that
     // joins now needs it (§6.3).
-    this._phone?.agentEvent(event);
+    this._phone?.agentEvent(
+      event,
+      owner?.surface === 'phone' ? { skipDevice: owner.deviceId } : {},
+    );
+    if (owner?.surface === 'webview') return;
 
     // Serialize once for byte-accounting and forwarding.
     const serialized = JSON.stringify(event);
@@ -1289,6 +1309,35 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   }
 
   // ─── Internals ────────────────────────────────────────────────────────────
+
+  /**
+   * The surface an event is pi's echo of the own prompt of — the user
+   * message's `message_start` and `message_end` right after a prompt —
+   * or none.
+   */
+  private _echoOwnerOf(event: RpcEvent): PromptOrigin | undefined {
+    const raw = event as { type?: unknown; message?: { role?: unknown } };
+    if (raw.type === 'agent_end') {
+      // A prompt the run did not echo never will be — a command a pi
+      // extension handled itself, say: what comes after it is not its echo.
+      this._echoOwner = undefined;
+      this._echoEndOwner = undefined;
+      return undefined;
+    }
+    if (raw.message?.role !== 'user') return undefined;
+    if (raw.type === 'message_start' && this._echoOwner) {
+      const owner = this._echoOwner;
+      this._echoOwner = undefined;
+      this._echoEndOwner = owner;
+      return owner;
+    }
+    if (raw.type === 'message_end' && this._echoEndOwner) {
+      const owner = this._echoEndOwner;
+      this._echoEndOwner = undefined;
+      return owner;
+    }
+    return undefined;
+  }
 
   private async _handleCopyToClipboard(text: string): Promise<void> {
     // Basic rate-limit: ignore bursts to reduce abuse potential.
@@ -1622,6 +1671,8 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
 
     this._lastPromptAt = now;
     this._promptInFlight = true;
+    // The first user message pi reports from now on is this prompt's echo.
+    this._echoOwner = origin;
     try {
       await this._controller.sendPrompt(text, effectiveImages);
       // Confirm what actually went to pi: the webview sent N images, but the
@@ -1643,6 +1694,8 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
           `[WingmanViewProvider] a prompt from the phone ${origin.deviceId} failed: ${String(err)}`,
         );
       }
+      // pi did not take the prompt: there is no echo to wait for.
+      if (this._echoOwner === origin) this._echoOwner = undefined;
       reply({ type: 'promptRejected', reason: 'error' });
     } finally {
       this._promptInFlight = false;

@@ -1,0 +1,147 @@
+/*
+ * The phone page's theme: the `--vscode-*` variables the webview's styles use.
+ *
+ * Inside VS Code the editor defines these for the webview, from the user's
+ * theme. A phone's browser has none of them, so the phone build defines them
+ * here — from VS Code's default themes, Dark Modern and Light Modern
+ * (extensions/theme-defaults/themes/*_modern.json), and VS Code's own
+ * defaults for the few those files leave out — and the phone's light or dark
+ * setting picks one (design doc §8).
+ *
+ * The sizes are the phone's, not the editor's: VS Code's 13px is small on a
+ * phone held at arm's length.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --vscode-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --vscode-font-size: 15px;
+  --vscode-font-weight: normal;
+  --vscode-editor-font-family: ui-monospace, Menlo, Monaco, 'Courier New', monospace;
+  --vscode-editor-font-size: 13px;
+
+  /* Light Modern. */
+  --vscode-foreground: #3b3b3b;
+  --vscode-descriptionForeground: #3b3b3b;
+  --vscode-errorForeground: #f85149;
+  --vscode-focusBorder: #005fb8;
+  --vscode-icon-foreground: #3b3b3b;
+  --vscode-widget-border: #e5e5e5;
+  --vscode-widget-shadow: rgba(0, 0, 0, 0.16);
+
+  --vscode-editor-background: #ffffff;
+  --vscode-editor-foreground: #3b3b3b;
+  --vscode-editor-inactiveSelectionBackground: #e5ebf1;
+  --vscode-editorWidget-background: #f8f8f8;
+  --vscode-editorWidget-border: #c8c8c8;
+  --vscode-editorWidget-foreground: #3b3b3b;
+  --vscode-editorWarning-foreground: #bf8803;
+  --vscode-editorWarningForeground: #bf8803;
+  --vscode-sideBar-background: #f8f8f8;
+  --vscode-panel-border: #e5e5e5;
+
+  --vscode-badge-background: #cccccc;
+  --vscode-badge-foreground: #3b3b3b;
+  --vscode-button-background: #005fb8;
+  --vscode-button-border: rgba(0, 0, 0, 0.1);
+  --vscode-button-foreground: #ffffff;
+  --vscode-button-hoverBackground: #0258a8;
+  --vscode-button-secondaryBackground: #e5e5e5;
+  --vscode-button-secondaryForeground: #3b3b3b;
+  --vscode-button-secondaryHoverBackground: #cccccc;
+  --vscode-toolbar-hoverBackground: rgba(184, 184, 184, 0.31);
+  --vscode-toolbar-activeBackground: rgba(166, 166, 166, 0.31);
+
+  --vscode-input-background: #ffffff;
+  --vscode-input-border: #cecece;
+  --vscode-input-foreground: #3b3b3b;
+  --vscode-input-placeholderForeground: #767676;
+  --vscode-inputValidation-errorBackground: #f2dede;
+  --vscode-inputValidation-errorBorder: #be1100;
+  --vscode-inputValidation-errorForeground: #3b3b3b;
+  --vscode-inputValidation-infoBackground: #d6ecf2;
+  --vscode-inputValidation-infoBorder: #007acc;
+  --vscode-inputValidation-warningBackground: #f6f5d2;
+  --vscode-inputValidation-warningBorder: #b89500;
+  --vscode-inputValidation-warningForeground: #3b3b3b;
+
+  --vscode-list-activeSelectionBackground: #e8e8e8;
+  --vscode-list-activeSelectionForeground: #000000;
+  --vscode-list-hoverBackground: #f2f2f2;
+
+  --vscode-terminal-background: #f8f8f8;
+  --vscode-terminal-foreground: #3b3b3b;
+  --vscode-textBlockQuote-background: #f8f8f8;
+  --vscode-textBlockQuote-border: #e5e5e5;
+  --vscode-textCodeBlock-background: #f8f8f8;
+  --vscode-textLink-foreground: #005fb8;
+  --vscode-textLink-activeForeground: #005fb8;
+
+  --vscode-charts-green: #388a34;
+  --vscode-testing-iconPassed: #73c991;
+}
+
+/* Dark Modern — when the phone is set to dark. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --vscode-foreground: #cccccc;
+    --vscode-descriptionForeground: #9d9d9d;
+    --vscode-errorForeground: #f85149;
+    --vscode-focusBorder: #0078d4;
+    --vscode-icon-foreground: #cccccc;
+    --vscode-widget-border: #313131;
+    --vscode-widget-shadow: rgba(0, 0, 0, 0.36);
+
+    --vscode-editor-background: #1f1f1f;
+    --vscode-editor-foreground: #cccccc;
+    --vscode-editor-inactiveSelectionBackground: #3a3d41;
+    --vscode-editorWidget-background: #202020;
+    --vscode-editorWidget-border: #454545;
+    --vscode-editorWidget-foreground: #cccccc;
+    --vscode-editorWarning-foreground: #cca700;
+    --vscode-editorWarningForeground: #cca700;
+    --vscode-sideBar-background: #181818;
+    --vscode-panel-border: #2b2b2b;
+
+    --vscode-badge-background: #616161;
+    --vscode-badge-foreground: #f8f8f8;
+    --vscode-button-background: #0078d4;
+    --vscode-button-border: rgba(255, 255, 255, 0.1);
+    --vscode-button-foreground: #ffffff;
+    --vscode-button-hoverBackground: #026ec1;
+    --vscode-button-secondaryBackground: #313131;
+    --vscode-button-secondaryForeground: #cccccc;
+    --vscode-button-secondaryHoverBackground: #3c3c3c;
+    --vscode-toolbar-hoverBackground: rgba(90, 93, 94, 0.31);
+    --vscode-toolbar-activeBackground: rgba(99, 102, 103, 0.31);
+
+    --vscode-input-background: #313131;
+    --vscode-input-border: #3c3c3c;
+    --vscode-input-foreground: #cccccc;
+    --vscode-input-placeholderForeground: #989898;
+    --vscode-inputValidation-errorBackground: #5a1d1d;
+    --vscode-inputValidation-errorBorder: #be1100;
+    --vscode-inputValidation-errorForeground: #cccccc;
+    --vscode-inputValidation-infoBackground: #063b49;
+    --vscode-inputValidation-infoBorder: #007acc;
+    --vscode-inputValidation-warningBackground: #352a05;
+    --vscode-inputValidation-warningBorder: #b89500;
+    --vscode-inputValidation-warningForeground: #cccccc;
+
+    --vscode-list-activeSelectionBackground: #04395e;
+    --vscode-list-activeSelectionForeground: #ffffff;
+    --vscode-list-hoverBackground: #2a2d2e;
+
+    --vscode-terminal-background: #181818;
+    --vscode-terminal-foreground: #cccccc;
+    --vscode-textBlockQuote-background: #2b2b2b;
+    --vscode-textBlockQuote-border: #616161;
+    --vscode-textCodeBlock-background: #2b2b2b;
+    --vscode-textLink-foreground: #4daafc;
+    --vscode-textLink-activeForeground: #4daafc;
+
+    --vscode-charts-green: #89d185;
+    --vscode-testing-iconPassed: #73c991;
+  }
+}

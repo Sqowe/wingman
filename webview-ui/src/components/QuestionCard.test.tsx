@@ -10,7 +10,7 @@
  */
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { QuestionCard } from './QuestionCard';
+import { QuestionCard, withdrawnLabel } from './QuestionCard';
 import { useChatStore } from '../store';
 import type { QuestionCardItem } from '../store';
 import type { UiDialogMessage } from '../../../src/shared/messages';
@@ -710,5 +710,54 @@ describe('QuestionCard — queued questions', () => {
       { id: 'req-1', value: '1. Keep the stub — Leave it untouched and document the mismatch.' },
       { id: 'req-2', cancelled: true },
     ]);
+  });
+});
+
+describe('the note of a card answered elsewhere', () => {
+  it('names the other surface: a phone in VS Code; VS Code or another phone on a phone', () => {
+    expect(withdrawnLabel('answeredElsewhere', false)).toBe('This question was answered on your phone.');
+    expect(withdrawnLabel('answeredElsewhere', true)).toBe(
+      'This question was answered in VS Code or on another phone.',
+    );
+  });
+
+  it('says the same on both surfaces for every other reason', () => {
+    for (const reason of ['timeout', 'sessionReset', 'agentStopped'] as const) {
+      expect(withdrawnLabel(reason, true)).toBe(withdrawnLabel(reason, false));
+    }
+  });
+});
+
+describe('a card whose answer the phone could not send', () => {
+  it('is open again, says why, and can be answered again', () => {
+    const view = renderCard(MULTI_DIALOG);
+    fireEvent.click(screen.getByRole('checkbox', { name: /Router/ }));
+    view.rerender();
+    fireEvent.click(screen.getByRole('button', { name: /Submit/i }));
+    view.rerender();
+    expect(currentCard('req-2').status).toBe('answered');
+
+    // The phone's channel could not hand the answer to the computer.
+    useChatStore.getState().reopenQuestionCard('req-2');
+    view.rerender();
+
+    expect(currentCard('req-2').status).toBe('open');
+    expect(screen.getByRole('alert').textContent).toContain('Your answer was not sent');
+    // What was picked is still picked: one tap sends it again.
+    expect(currentCard('req-2').selected).toEqual([1]);
+    fireEvent.click(screen.getByRole('button', { name: /Submit/i }));
+    view.rerender();
+    expect(currentCard('req-2').status).toBe('answered');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(answers()).toHaveLength(2);
+  });
+
+  it('stays closed when the host took it back', () => {
+    renderCard(SELECT_DIALOG);
+    useChatStore.getState().withdrawQuestionCard('req-1', 'answeredElsewhere');
+
+    useChatStore.getState().reopenQuestionCard('req-1');
+
+    expect(currentCard('req-1').status).toBe('withdrawn');
   });
 });
