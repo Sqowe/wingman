@@ -4,9 +4,10 @@
  *
  * The relay's `npm run copy:loader` takes exactly six files from
  * `dist/remote-loader/` and refuses an incomplete loader; the page's security
- * policy is in its `index.html`, because the relay sends no headers of its
- * own. Both are checked here on the source, so that a change that would
- * break them fails a test rather than a phone.
+ * policy is in its `index.html`, because the file is the same for every
+ * relay; the relay adds only the one rule a `<meta>` tag cannot carry. Both
+ * are checked here on the source, so that a change that would break them
+ * fails a test rather than a phone.
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
