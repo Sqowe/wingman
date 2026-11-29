@@ -5,15 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && npm run build:loader",
+    "build:loader": "vite build -c vite.config.loader.ts && vite build -c vite.config.sw.ts && node scripts/check-loader-build.mjs",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.sw.json",
     "test": "vitest run"
   },
   "overrides": {
     "lodash": "4.17.21"
   },
   "dependencies": {
+    "jsqr": "1.4.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-markdown": "9.0.1",

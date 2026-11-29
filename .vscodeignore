@@ -20,6 +20,10 @@ coverage/
 # Vite emits an index.html entry we don't use — the provider builds its own HTML.
 dist/webview/index.html
 
+# The phone page's loader is served by the user's relay, not by the
+# extension: it is copied into the relay (`npm run copy:loader` there).
+dist/remote-loader/
+
 # Docs & planning
 ARCHITECTURE.md
 CLAUDE.md

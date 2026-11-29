@@ -32,7 +32,12 @@ import {
 } from './remote-handshake';
 import { parseRemoteHandshakeMessage } from './remote-messages';
 import { decodeRelayEnvelope, encodeRelayEnvelope } from './remote-envelope';
-import { DeviceClient, type DeviceClientOptions, type RoomInfo } from './remote-device-client';
+import {
+  DeviceClient,
+  type DeviceClientOptions,
+  type DeviceClientState,
+  type RoomInfo,
+} from './remote-device-client';
 import type { PhoneSocketHandlers } from './remote-phone-link';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;
@@ -219,6 +224,56 @@ async function start(
     refuse: (n) => {
       refuse = n;
     },
+  };
+}
+
+/**
+ * A client whose connections the test opens and drops itself, with
+ * listeners of the test's own — the client's re-entrancy points.
+ */
+async function controlledClient(
+  onState?: (state: DeviceClientState, client: DeviceClient) => void,
+  onRooms?: (rooms: readonly RoomInfo[], client: DeviceClient) => void,
+): Promise<{
+  client: DeviceClient;
+  sockets: PhoneSocketHandlers[];
+  /** Close connection `index` the way a dropped network does. */
+  dropConnection: (index: number) => void;
+  /** List rooms on connection `index`. */
+  listRooms: (index: number, rooms: string[]) => void;
+}> {
+  const sockets: PhoneSocketHandlers[] = [];
+  const client: DeviceClient = new DeviceClient({
+    crypto,
+    connect: (_url, handlers) => {
+      sockets.push(handlers);
+      return { send: () => true, close: () => undefined };
+    },
+    relayBase: 'ws://relay.test',
+    machine: 'machine-1',
+    deviceId: DEVICE,
+    deviceKey: await importDeviceKey(crypto, KEY),
+    loaderVersion: '1',
+    cachedUi: async () => undefined,
+    keepBundle: async () => true,
+    visible: true,
+    backoffBaseMs: 10,
+    backoffCapMs: 20,
+    random: () => 0,
+    events: {
+      onState: (state) => onState?.(state, client),
+      onRooms: (rooms) => onRooms?.(rooms, client),
+    },
+  });
+  clients.push(client);
+  client.start();
+  sockets[0]?.onOpen();
+  return {
+    client,
+    sockets,
+    dropConnection: (index) => sockets[index]?.onClose(1006, ''),
+    listRooms: (index, rooms) =>
+      sockets[index]?.onMessage(encodeRelayEnvelope({ op: 'rooms', rooms })),
   };
 }
 
@@ -566,6 +621,54 @@ describe("the phone's client, against a hand-made host", () => {
     expect(sockets).toBe(0);
     expect(states).toEqual(['connecting', 'stopped']);
     expect(client.state.kind).toBe('stopped');
+  });
+
+  it('arms no retry when a listener stops it on hearing the connection dropped', async () => {
+    const phone = await controlledClient((state, client) => {
+      if (state.kind === 'reconnecting') client.stop();
+    });
+
+    phone.dropConnection(0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(phone.sockets.length).toBe(1);
+    expect(phone.client.state.kind).toBe('stopped');
+  });
+
+  it('keeps one connection when a listener stops and starts it on hearing the connection dropped', async () => {
+    let restarted = false;
+    const phone = await controlledClient((state, client) => {
+      if (state.kind === 'reconnecting' && !restarted) {
+        restarted = true;
+        client.stop();
+        client.start();
+      }
+    });
+
+    phone.dropConnection(0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // The listener's start opened the second; the old close armed nothing.
+    expect(phone.sockets.length).toBe(2);
+    expect(phone.client.state.kind).toBe('connecting');
+  });
+
+  it('keeps one connection when a listener stops and starts it as the rooms go', async () => {
+    let restarted = false;
+    const phone = await controlledClient(undefined, (rooms, client) => {
+      if (rooms.length === 0 && !restarted) {
+        restarted = true;
+        client.stop();
+        client.start();
+      }
+    });
+    phone.listRooms(0, [ROOM]);
+
+    phone.dropConnection(0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(phone.sockets.length).toBe(2);
+    expect(phone.client.state.kind).toBe('connecting');
   });
 
   it('tells every greeted room when the page goes off screen', async () => {

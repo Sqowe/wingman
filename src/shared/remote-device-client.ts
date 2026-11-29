@@ -276,6 +276,9 @@ export class DeviceClient {
     if (this._stopped) return;
     this._stopped = true;
     this._teardown();
+    // A listener told that the rooms went may have started the client
+    // again: it is running, not stopped.
+    if (!this._stopped) return;
     this._setState({ kind: 'stopped' });
   }
 
@@ -481,9 +484,14 @@ export class DeviceClient {
   }
 
   private _onClose(code: number): void {
+    // The connection that closed. A listener told of the change below may
+    // stop the client — and start it again: the close then belongs to a
+    // connection that is gone, and must not arm a retry beside the new one.
+    const connection = this._connection;
+    const current = (): boolean => !this._stopped && connection === this._connection;
     this._socket = undefined;
     this._closeRooms();
-    if (this._stopped) return;
+    if (!current()) return;
     if (code === RELAY_CLOSE_NOT_PAIRED) {
       this._unpair('not-paired');
       return;
@@ -505,8 +513,9 @@ export class DeviceClient {
         );
     this._attempt += 1;
     this._setState(offline ? { kind: 'offline', retryInMs: wait } : { kind: 'reconnecting', retryInMs: wait });
-    // A listener may have stopped the client on hearing that.
-    if (this._stopped) return;
+    // A listener may have stopped the client on hearing that, or stopped it
+    // and started it again.
+    if (!current()) return;
     this._retryTimer = setTimeout(() => {
       this._retryTimer = undefined;
       this._connect();
