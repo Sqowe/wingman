@@ -171,8 +171,15 @@ export function phoneMessage(
       const id = payload['id'];
       if (typeof id !== 'string' || id === '') return undefined;
       if (id.length > 256) return undefined;
-      // A cancelled answer carries no value; an answer carries one.
+      // A cancelled answer carries no value; an answer carries one — text,
+      // or Yes / No for a `confirm`. Which of them answers the question is
+      // the host's call: only it knows the question (§7.5).
       if (payload['cancelled'] === true) return { type: 'uiDialogAnswer', id, cancelled: true };
+      const confirmed = payload['confirmed'];
+      if (typeof confirmed === 'boolean') {
+        if (payload['value'] !== undefined) return undefined;
+        return { type: 'uiDialogAnswer', id, confirmed };
+      }
       const value = payload['value'];
       if (typeof value !== 'string') return undefined;
       if (value.length > REMOTE_MAX_ANSWER_CHARS) return undefined;

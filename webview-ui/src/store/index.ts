@@ -7,7 +7,7 @@
 
 import { create } from 'zustand';
 import type { RpcEvent } from '../../../src/agent/transport';
-import type { PiCommand, ModelState, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogOption, SessionStats, PairingCodeMessage, PairingCodeStatus } from '../../../src/shared/messages';
+import type { PiCommand, ModelState, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogCancelMessage, UiDialogOption, SessionStats, PairingCodeMessage, PairingCodeStatus } from '../../../src/shared/messages';
 import { buildMultiSelectReply } from '../../../src/shared/dialog-options';
 import { REMOTE_TRANSCRIPT_CUT_ROLE } from '../../../src/shared/remote-allow-list';
 
@@ -86,7 +86,7 @@ export interface QuestionCardItem {
   itemKind: 'question';
   /** pi's request id. Opaque here; echoed back so the host can correlate. */
   id: string;
-  kind: 'select' | 'multiSelect' | 'text';
+  kind: UiDialogMessage['kind'];
   question: string;
   header?: string;
   options: UiDialogOption[];
@@ -101,7 +101,7 @@ export interface QuestionCardItem {
    */
   status: 'open' | 'answered' | 'dismissed' | 'withdrawn';
   /** Why the host withdrew the card. Only set when `status` is `'withdrawn'`. */
-  withdrawnReason?: 'timeout' | 'sessionReset' | 'agentStopped' | 'answeredElsewhere';
+  withdrawnReason?: UiDialogCancelMessage['reason'];
   /**
    * The phone could not hand the last answer to the computer: the card is
    * open again, and says so (design doc §15.14). Shown only while open.
@@ -533,7 +533,7 @@ interface ChatActions {
   /** Mark a card withdrawn by the host; sends nothing (the host already settled it). */
   withdrawQuestionCard: (
     id: string,
-    reason: 'timeout' | 'sessionReset' | 'agentStopped' | 'answeredElsewhere',
+    reason: UiDialogCancelMessage['reason'],
   ) => void;
   /** Expand or collapse an answered card's full option list. */
   setQuestionCardExpanded: (id: string, expanded: boolean) => void;
@@ -1133,7 +1133,7 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
 
   withdrawQuestionCard: (
     id: string,
-    reason: 'timeout' | 'sessionReset' | 'agentStopped' | 'answeredElsewhere',
+    reason: UiDialogCancelMessage['reason'],
   ) =>
     set((state) => ({
       // No answer is queued: the host settled the request before telling us, so

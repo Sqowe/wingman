@@ -437,10 +437,13 @@ export class UiProtocolBridge implements vscode.Disposable {
     // opening a native dialog against a dead transport.
     if (this._disposed) return true;
 
-    if ('cancelled' in answer) {
-      this._sendResponse({ type: 'extension_ui_response', id: card.id, cancelled: true });
-    } else {
+    // A card drawn here is answered with text or dismissed; anything else
+    // cannot answer it, and pi is told the question was cancelled rather
+    // than given a value that is not one.
+    if (typeof answer.value === 'string') {
       this._sendResponse({ type: 'extension_ui_response', id: card.id, value: answer.value });
+    } else {
+      this._sendResponse({ type: 'extension_ui_response', id: card.id, cancelled: true });
     }
     return true;
   }

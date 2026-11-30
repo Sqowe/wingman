@@ -721,6 +721,15 @@ describe('the note of a card answered elsewhere', () => {
     );
   });
 
+  it('says an answer that came second was not used, in each surface\'s words', () => {
+    expect(withdrawnLabel('alreadyAnswered', false)).toBe(
+      'This question had already been answered on your phone — your answer was not used.',
+    );
+    expect(withdrawnLabel('alreadyAnswered', true)).toBe(
+      'This question had already been answered in VS Code or on another phone — your answer was not used.',
+    );
+  });
+
   it('says the same on both surfaces for every other reason', () => {
     for (const reason of ['timeout', 'sessionReset', 'agentStopped'] as const) {
       expect(withdrawnLabel(reason, true)).toBe(withdrawnLabel(reason, false));

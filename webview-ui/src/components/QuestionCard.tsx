@@ -46,6 +46,7 @@ const WITHDRAWN_LABELS: Record<NonNullable<QuestionCardItem['withdrawnReason']>,
   sessionReset: 'This question was cancelled when the session was replaced.',
   agentStopped: 'This question was cancelled because the agent stopped.',
   answeredElsewhere: 'This question was answered on your phone.',
+  alreadyAnswered: 'This question had already been answered on your phone — your answer was not used.',
 };
 
 /**
@@ -62,6 +63,9 @@ export function withdrawnLabel(
 ): string {
   if (reason === 'answeredElsewhere' && onPhone) {
     return 'This question was answered in VS Code or on another phone.';
+  }
+  if (reason === 'alreadyAnswered' && onPhone) {
+    return 'This question had already been answered in VS Code or on another phone — your answer was not used.';
   }
   return WITHDRAWN_LABELS[reason];
 }

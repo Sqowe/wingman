@@ -257,6 +257,19 @@ describe('the allow-list', () => {
     expect(phoneMessage('sendPrompt', { type: 'sendPrompt', text: '   ' })).toBeUndefined();
   });
 
+  it('passes a Yes or No on as nothing but that', () => {
+    expect(
+      phoneMessage('uiDialogAnswer', { type: 'uiDialogAnswer', id: 'q', confirmed: false, extra: 1 }),
+    ).toEqual({ type: 'uiDialogAnswer', id: 'q', confirmed: false });
+    // Yes or No, or text — never both: the host could not tell which counts.
+    expect(
+      phoneMessage('uiDialogAnswer', { type: 'uiDialogAnswer', id: 'q', confirmed: true, value: 'Yes' }),
+    ).toBeUndefined();
+    expect(
+      phoneMessage('uiDialogAnswer', { type: 'uiDialogAnswer', id: 'q', confirmed: 'yes' }),
+    ).toBeUndefined();
+  });
+
   it('bounds an answer by the panel\'s own bound', () => {
     const fits = 'x'.repeat(REMOTE_MAX_ANSWER_CHARS);
     expect(phoneMessage('uiDialogAnswer', { type: 'uiDialogAnswer', id: 'q', value: fits })).toBeDefined();
