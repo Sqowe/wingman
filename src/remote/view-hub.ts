@@ -49,7 +49,7 @@ import {
 } from '../shared/remote-allow-list';
 import { base64Decode, type RemoteCrypto } from '../shared/remote-crypto';
 import { sizeOfJson } from '../shared/json-size';
-import type { HostMessage, UiDialogCancelMessage } from '../shared/messages';
+import type { HostMessage, UiDialogAnswerValue, UiDialogCancelMessage } from '../shared/messages';
 import type { RemoteHostBatch, RemoteInnerMessage } from '../shared/remote-messages';
 import { REMOTE_MAX_BATCH_MESSAGES as REMOTE_MAX_BATCH_MESSAGES_LIMIT } from '../shared/remote-messages';
 import { RELAY_MAX_FRAME_BYTES } from '../shared/remote-envelope';
@@ -162,9 +162,15 @@ export interface PhoneChannel {
    * Withdraw a question card from the phones.
    *
    * `reason` is why: the question was answered elsewhere, it timed out, or
-   * the agent stopped (§7.3).
+   * the agent stopped (§7.3). `answer` is the answer that counts, when
+   * another surface gave it — the card shows what it was.
    */
-  withdrawDialog(id: string, exceptDevice?: string, reason?: UiDialogCancelMessage['reason']): void;
+  withdrawDialog(
+    id: string,
+    exceptDevice?: string,
+    reason?: UiDialogCancelMessage['reason'],
+    answer?: UiDialogAnswerValue,
+  ): void;
   /** The session was replaced — what the phones were shown is gone. */
   resetSession(): void;
 }
@@ -867,14 +873,16 @@ export class ViewHub {
    *
    * The first answer wins (§7.2): the surface that did not answer has its
    * card withdrawn, so that it cannot be answered a second time. The phone
-   * that **did** answer is left alone — `exceptDevice` names it.
+   * that **did** answer is left alone — `exceptDevice` names it. `answer`
+   * is the answer that counts, for the note the card leaves.
    */
   public withdrawDialog(
     id: string,
     exceptDevice?: string,
     reason: UiDialogCancelMessage['reason'] = 'answeredElsewhere',
+    answer?: UiDialogAnswerValue,
   ): void {
-    const message: HostMessage = { type: 'uiDialogCancel', id, reason };
+    const message: HostMessage = { type: 'uiDialogCancel', id, reason, ...(answer ? { answer } : {}) };
     for (const [device, state] of this._phones) {
       // A catch-up that is under way must not show the card after it was
       // withdrawn (§7.3) — the phone that answered it included.

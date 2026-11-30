@@ -34,7 +34,7 @@
  */
 
 import type { HostMessage } from './messages';
-import { MAX_PROMPT_BYTES } from './limits';
+import { MAX_EDITOR_ANSWER_CHARS, MAX_PROMPT_BYTES } from './limits';
 import { sizeOfJson } from './json-size';
 
 /**
@@ -107,11 +107,14 @@ export function isAllowedFromPhone(type: string): boolean {
 export const REMOTE_MAX_PROMPT_BYTES = MAX_PROMPT_BYTES;
 
 /**
- * The longest answer to a question a phone may send, in characters.
+ * The longest answer to a question a phone may send, in characters — an
+ * editor's text, the longest answer any card sends.
  *
- * The panel's answer is held to the same bound.
+ * The panel's answer is held to the same bound; every kind but `editor` is
+ * held to a shorter one by the host, once it knows which question the answer
+ * is for (`MAX_DIALOG_ANSWER_CHARS`, the DialogBroker).
  */
-export const REMOTE_MAX_ANSWER_CHARS = 8_192;
+export const REMOTE_MAX_ANSWER_CHARS = MAX_EDITOR_ANSWER_CHARS;
 
 /** The UTF-8 length of a text, without a copy of it. */
 function utf8Length(text: string): number {

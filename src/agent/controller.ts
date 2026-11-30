@@ -1944,6 +1944,9 @@ export class AgentController implements vscode.Disposable {
     // Ignore if a newer transport has already replaced this one.
     if (transport !== this._transport) return;
     this._setStreaming(false);
+    // pi is gone: the questions it asked are taken back from wherever they
+    // are shown — answered now, they would be answered into nothing.
+    this._uiBridge.agentStopped();
     this._provider?.postAgentStatus({ running: false, reason });
     // pi is gone — the displayed model is no longer authoritative.
     this._lastModelState = null;

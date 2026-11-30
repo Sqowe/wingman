@@ -1759,4 +1759,14 @@ describe('the ViewHub', () => {
       { type: 'uiDialogCancel', id: 'q1', reason: 'timeout' },
     ]);
   });
+
+  it('gives a card answered elsewhere the answer that counts', async () => {
+    const { hub, sessions, fromPhone } = makeHub();
+    await fromPhone('device-1');
+    hub.withdrawDialog('q1', undefined, 'answeredElsewhere', { confirmed: true });
+    await sleep(0);
+    expect(hostMessages(sessions.get('device-1')!)).toEqual([
+      { type: 'uiDialogCancel', id: 'q1', reason: 'answeredElsewhere', answer: { confirmed: true } },
+    ]);
+  });
 });

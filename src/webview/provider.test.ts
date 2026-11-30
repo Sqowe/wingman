@@ -26,7 +26,11 @@ import * as nodePath from 'path';
 import { WingmanViewProvider } from './provider';
 import type { AgentController } from '../agent/controller';
 import type { UiDialogMessage } from '../shared/messages';
-import { MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES } from '../shared/limits';
+import { MAX_DIALOG_ANSWER_CHARS, MAX_EDITOR_ANSWER_CHARS, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES } from '../shared/limits';
+import { DialogBroker, SETTLED_NOTE_CHARS } from '../ui-protocol/dialog-broker';
+import { sizeOfJson } from '../shared/json-size';
+import { REMOTE_PART_BYTES } from '../shared/remote-messages';
+import { RELAY_MAX_FRAME_BYTES } from '../shared/remote-envelope';
 import { webcrypto } from 'node:crypto';
 import { ViewHub, type PhoneSession } from '../remote/view-hub';
 import type { DeviceStore } from '../remote/device-store';
@@ -1364,54 +1368,86 @@ describe('WingmanViewProvider — openFile / openFolder', () => {
 
 // ─── Question cards (blocking, answer-bearing) ────────────────────────────────
 //
-// A card carries a question pi is BLOCKED on, so the invariant under test is
-// that postUiDialog's promise always settles exactly once — on an answer, a
-// dismissal, a withdrawal, a session reset, or webview teardown. A leak here
-// deadlocks the agent (docs/design/in-chat-question-cards.md §1, §6).
+// A card carries a question pi is BLOCKED on. The provider is the panel's and
+// the phones' side of the DialogBroker: it shows the card and hands every
+// answer to the broker, whose outcome is what pi gets. The invariant under
+// test is that the outcome settles exactly once — on an answer, a dismissal,
+// a withdrawal, a session reset, or webview teardown — and that a leak here
+// would deadlock the agent (docs/design/in-chat-question-cards.md §1, §6;
+// docs/design/remote-control.md §7).
+
+/** A question opened in a broker the provider is given, and shown in the panel. */
+function ask(provider: WingmanViewProvider, card: UiDialogMessage) {
+  const broker = new DialogBroker();
+  provider.setDialogBroker(broker);
+  const outcome = broker.open(card);
+  const shown = provider.showDialogCard(card);
+  return { broker, outcome, shown };
+}
+
+/** Whether a promise has settled, without waiting for it. */
+async function isSettled(promise: Promise<unknown>): Promise<boolean> {
+  const marker = Symbol('pending');
+  return (await Promise.race([promise, Promise.resolve(marker)])) !== marker;
+}
+
+/** The withdrawals the panel was posted. */
+function panelCancels(postMessage: ReturnType<typeof vi.fn>): unknown[] {
+  return postMessage.mock.calls.map((call) => call[0] as { type: string }).filter((m) => m.type === 'uiDialogCancel');
+}
+
+/** A phone channel double. */
+function makeChannel() {
+  return { post: vi.fn(), postTo: vi.fn(), agentEvent: vi.fn(), withdrawDialog: vi.fn(), resetSession: vi.fn() };
+}
+
+const QUESTION: UiDialogMessage = {
+  type: 'uiDialog',
+  id: 'req-1',
+  kind: 'select',
+  question: 'How should I handle it?',
+  header: 'REST API file',
+  options: [
+    { raw: '1. Keep — Leave it.', index: 1, headline: 'Keep', description: 'Leave it.' },
+    { raw: '2. Rewrite — Replace it.', index: 2, headline: 'Rewrite', description: 'Replace it.' },
+  ],
+};
 
 describe('WingmanViewProvider — question cards', () => {
-  const CARD: UiDialogMessage = {
-    type: 'uiDialog',
-    id: 'req-1',
-    kind: 'select',
-    question: 'How should I handle it?',
-    header: 'REST API file',
-    options: [
-      { raw: '1. Keep — Leave it.', index: 1, headline: 'Keep', description: 'Leave it.' },
-      { raw: '2. Rewrite — Replace it.', index: 2, headline: 'Rewrite', description: 'Replace it.' },
-    ],
-  };
+  const CARD = QUESTION;
 
-  it('posts the card to the webview and resolves with the answer', async () => {
+  it('posts the card to the webview and settles with the answer', async () => {
     const { provider, sendMessage, postMessage } = resolveProvider();
-
-    const pending = provider.postUiDialog(CARD);
-    expect(pending).toBeDefined();
+    const { outcome, shown } = ask(provider, CARD);
+    expect(shown).toBe(true);
     expect(postMessage).toHaveBeenCalledWith(CARD);
 
     sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: '2. Rewrite — Replace it.' });
 
-    await expect(pending).resolves.toEqual({
-      type: 'uiDialogAnswer',
-      id: 'req-1',
-      value: '2. Rewrite — Replace it.',
+    await expect(outcome).resolves.toEqual({
+      kind: 'answered',
+      answer: { value: '2. Rewrite — Replace it.' },
+      by: { place: 'panel' },
     });
+    // The panel answered: it is told nothing more.
+    expect(panelCancels(postMessage)).toEqual([]);
   });
 
-  it('resolves with a dismissal', async () => {
+  it('settles with a dismissal', async () => {
     const { provider, sendMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
-
+    const { outcome } = ask(provider, CARD);
     sendMessage({ type: 'uiDialogAnswer', id: 'req-1', cancelled: true });
-
-    await expect(pending).resolves.toEqual({
-      type: 'uiDialogAnswer',
-      id: 'req-1',
-      cancelled: true,
-    });
+    await expect(outcome).resolves.toMatchObject({ kind: 'answered', answer: { cancelled: true } });
   });
 
-  it('returns undefined when the webview has not signalled ready', () => {
+  it('settles a confirm card with Yes or No', async () => {
+    const { provider, sendMessage } = resolveProvider();
+    const { outcome } = ask(provider, { type: 'uiDialog', id: 'c', kind: 'confirm', question: 'Sure?', options: [] });
+    sendMessage({ type: 'uiDialogAnswer', id: 'c', confirmed: false });
+    await expect(outcome).resolves.toMatchObject({ kind: 'answered', answer: { confirmed: false } });
+  });
+
+  it('does not show the card when the webview has not signalled ready', () => {
     // The host must fall back to a native dialog rather than block pi.
     const { view } = makeWebviewView();
     const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
@@ -1422,18 +1458,28 @@ describe('WingmanViewProvider — question cards', () => {
       { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
     );
     // No `ready` sent.
-    expect(provider.postUiDialog(CARD)).toBeUndefined();
+    expect(ask(provider, CARD).shown).toBe(false);
   });
 
-  it('returns undefined when there is no webview at all', () => {
+  it('does not show the card when there is no webview at all', () => {
     const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
     provider.setController(makeController() as unknown as AgentController);
-    expect(provider.postUiDialog(CARD)).toBeUndefined();
+    expect(ask(provider, CARD).shown).toBe(false);
+  });
+
+  it('does not show a card whose question is already over', () => {
+    const { provider, postMessage } = resolveProvider();
+    const broker = new DialogBroker();
+    provider.setDialogBroker(broker);
+    void broker.open(CARD);
+    broker.settle('req-1', { cancelled: true }, { place: 'native' });
+    expect(provider.showDialogCard(CARD)).toBe(false);
+    expect(postMessage).not.toHaveBeenCalledWith(CARD);
   });
 
   it('re-posts an open card when the webview reloads', () => {
     const { provider, sendMessage, postMessage } = resolveProvider();
-    void provider.postUiDialog(CARD);
+    ask(provider, CARD);
     postMessage.mockClear();
 
     // A reloaded webview signals ready again; the request id is unchanged, so a
@@ -1442,136 +1488,110 @@ describe('WingmanViewProvider — question cards', () => {
     expect(postMessage).toHaveBeenCalledWith(CARD);
   });
 
+  it('does not re-post a card whose question is over', () => {
+    const { provider, sendMessage, postMessage } = resolveProvider();
+    ask(provider, CARD);
+    sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: '1. Keep — Leave it.' });
+    postMessage.mockClear();
+    sendMessage({ type: 'ready' });
+    expect(postMessage).not.toHaveBeenCalledWith(CARD);
+  });
+
   it('drops an answer for an unknown id', async () => {
     const { provider, sendMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
+    const { outcome } = ask(provider, CARD);
 
     // Wrong id: must not settle the open card.
     sendMessage({ type: 'uiDialogAnswer', id: 'someone-else', value: 'x' });
-
-    let settled = false;
-    void pending!.then(() => { settled = true; });
-    await Promise.resolve();
-    expect(settled).toBe(false);
+    expect(await isSettled(outcome)).toBe(false);
 
     // The real answer still works.
     sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: '1. Keep — Leave it.' });
-    await expect(pending).resolves.toMatchObject({ value: '1. Keep — Leave it.' });
+    await expect(outcome).resolves.toMatchObject({ answer: { value: '1. Keep — Leave it.' } });
   });
 
-  it('ignores a duplicate answer for the same card', async () => {
-    const { provider, sendMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
+  it('ignores a duplicate answer for the same card, without telling the panel it lost', async () => {
+    const { provider, sendMessage, postMessage } = resolveProvider();
+    const { outcome } = ask(provider, CARD);
 
     sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: '1. Keep — Leave it.' });
-    await expect(pending).resolves.toMatchObject({ value: '1. Keep — Leave it.' });
+    await expect(outcome).resolves.toMatchObject({ answer: { value: '1. Keep — Leave it.' } });
 
-    // A second answer has no card to route to — it must be dropped silently,
-    // because the bridge has already written pi's single response.
+    // A second answer from the same panel is not a race it lost: its card
+    // already shows the answer that counts.
     expect(() => sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: 'other' })).not.toThrow();
+    expect(panelCancels(postMessage)).toEqual([]);
   });
 
   it('cancels an open card on session reset', async () => {
     const { provider, postMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
+    const { outcome } = ask(provider, CARD);
 
     provider.postSessionReset();
 
     // pi gets an answer rather than being left blocked on a cleared transcript.
-    await expect(pending).resolves.toEqual({
-      type: 'uiDialogAnswer',
-      id: 'req-1',
-      cancelled: true,
-    });
+    await expect(outcome).resolves.toEqual({ kind: 'ended', reason: 'sessionReset' });
     expect(postMessage).toHaveBeenCalledWith({ type: 'sessionReset' });
+    // The reset says it for every card at once.
+    expect(panelCancels(postMessage)).toEqual([]);
   });
 
-  it('withdraws a card and settles it as cancelled', async () => {
+  it('takes the card back with a note when pi\'s deadline passes', () => {
     const { provider, postMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
+    const { broker } = ask(provider, CARD);
+    broker.expire('req-1');
+    expect(panelCancels(postMessage)).toEqual([{ type: 'uiDialogCancel', id: 'req-1', reason: 'timeout' }]);
+  });
 
-    // The timeout path. Settling is required: the bridge is awaiting this promise,
-    // and leaving it dangling retains that frame for the session. Safe because the
-    // bridge marks the request expired first, so the resulting response is dropped.
-    provider.cancelPendingDialog('req-1', 'timeout');
-
-    expect(postMessage).toHaveBeenCalledWith({
+  it('takes the card back with the answer that counts when VS Code\'s own dialog answers it', () => {
+    const { provider, postMessage } = resolveProvider();
+    const { broker } = ask(provider, CARD);
+    broker.settle('req-1', { value: '1. Keep — Leave it.' }, { place: 'native' });
+    expect(panelCancels(postMessage)).toEqual([{
       type: 'uiDialogCancel',
       id: 'req-1',
-      reason: 'timeout',
-    });
-    await expect(pending).resolves.toEqual({
-      type: 'uiDialogAnswer',
-      id: 'req-1',
-      cancelled: true,
-    });
-  });
-
-  it('is a no-op for an id with no open card', async () => {
-    const { provider, postMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
-
-    expect(() => provider.cancelPendingDialog('no-such-id', 'timeout')).not.toThrow();
-    expect(postMessage).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'uiDialogCancel', id: 'no-such-id' }),
-    );
-
-    // The real card is untouched.
-    let settled = false;
-    void pending!.then(() => { settled = true; });
-    await Promise.resolve();
-    expect(settled).toBe(false);
-  });
-
-  it('settles an earlier card when a duplicate id arrives', async () => {
-    const { provider } = resolveProvider();
-    const first = provider.postUiDialog(CARD);
-    // pi ids are uuids, so this is a protocol fault — but the first promise must
-    // not be orphaned by being silently replaced.
-    const second = provider.postUiDialog(CARD);
-
-    await expect(first).resolves.toMatchObject({ cancelled: true });
-    expect(second).toBeDefined();
+      reason: 'answeredElsewhere',
+      answer: { value: '1. Keep — Leave it.' },
+    }]);
   });
 
   it('rejects a malformed answer: no id', () => {
     const { provider, sendMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
+    ask(provider, CARD);
     expect(() => sendMessage({ type: 'uiDialogAnswer', value: 'x' })).not.toThrow();
-    expect(pending).toBeDefined();
   });
 
-  it('rejects an answer carrying both value and cancelled', async () => {
+  it('rejects an answer carrying two answers at once', async () => {
     const { provider, sendMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
+    const { outcome } = ask(provider, CARD);
 
-    // The wire type forbids this; the validator must too, or the bridge's
-    // `'cancelled' in answer` branch would discard a real value.
+    // The wire type forbids these; the validator must too, or one of the two
+    // would be silently discarded.
     sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: 'x', cancelled: true });
-
-    let settled = false;
-    void pending!.then(() => { settled = true; });
-    await Promise.resolve();
-    expect(settled).toBe(false);
+    sendMessage({ type: 'uiDialogAnswer', id: 'req-1', confirmed: true, cancelled: true });
+    sendMessage({ type: 'uiDialogAnswer', id: 'req-1', confirmed: true, value: 'x' });
+    sendMessage({ type: 'uiDialogAnswer', id: 'req-1', confirmed: 'yes' });
+    expect(await isSettled(outcome)).toBe(false);
   });
 
-  it('rejects an oversized answer value', async () => {
+  it('refuses an oversized answer to a select, and takes an editor\'s longer one', async () => {
     const { provider, sendMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
+    const { outcome } = ask(provider, CARD);
+    sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: 'x'.repeat(MAX_DIALOG_ANSWER_CHARS + 1) });
+    expect(await isSettled(outcome)).toBe(false);
 
-    sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: 'x'.repeat(8_193) });
-
-    let settled = false;
-    void pending!.then(() => { settled = true; });
-    await Promise.resolve();
-    expect(settled).toBe(false);
+    const editor = ask(provider, { type: 'uiDialog', id: 'e', kind: 'editor', question: 'Edit', options: [], prefill: '' });
+    sendMessage({ type: 'uiDialogAnswer', id: 'e', value: 'x'.repeat(MAX_EDITOR_ANSWER_CHARS + 1) });
+    expect(await isSettled(editor.outcome)).toBe(false);
+    sendMessage({ type: 'uiDialogAnswer', id: 'e', value: 'x'.repeat(MAX_DIALOG_ANSWER_CHARS + 1) });
+    await expect(editor.outcome).resolves.toMatchObject({ kind: 'answered' });
   });
 
   it('accepts an empty answer value as "none selected"', async () => {
     const { provider, sendMessage } = resolveProvider();
-    const pending = provider.postUiDialog(CARD);
+    const { outcome } = ask(provider, CARD);
     sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: '' });
-    await expect(pending).resolves.toMatchObject({ value: '' });
+    await expect(outcome).resolves.toMatchObject({ answer: { value: '' } });
   });
 });
 
@@ -1610,34 +1630,81 @@ describe('WingmanViewProvider — question cards on webview teardown', () => {
     };
   }
 
-  it('cancels open cards when the webview is disposed', async () => {
-    const { view, sendMessage, dispose } = makeDisposableWebviewView();
-    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
-    provider.setController(makeController() as unknown as AgentController);
+  /** A provider with a ready panel that can be closed. */
+  function openPanel(provider: WingmanViewProvider) {
+    const panel = makeDisposableWebviewView();
     provider.resolveWebviewView(
-      view,
+      panel.view,
       {} as vscode.WebviewViewResolveContext,
       { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
     );
-    sendMessage({ type: 'ready' });
+    panel.sendMessage({ type: 'ready' });
+    return panel;
+  }
 
-    const pending = provider.postUiDialog({
-      type: 'uiDialog',
-      id: 'req-9',
-      kind: 'select',
-      question: 'Which one?',
-      options: [{ raw: '1. A — a.', index: 1, headline: 'A', description: 'a.' }],
-    });
-    expect(pending).toBeDefined();
+  function makeProvider(): WingmanViewProvider {
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    return provider;
+  }
+
+  it('dismisses open cards when the webview is disposed and Remote Control is off', async () => {
+    const provider = makeProvider();
+    const panel = openPanel(provider);
+    const { outcome, shown } = ask(provider, QUESTION);
+    expect(shown).toBe(true);
 
     // The surface that was going to answer is gone. pi must still get a response.
-    dispose();
+    panel.dispose();
 
-    await expect(pending).resolves.toEqual({
-      type: 'uiDialogAnswer',
-      id: 'req-9',
-      cancelled: true,
+    await expect(outcome).resolves.toEqual({
+      kind: 'answered',
+      answer: { cancelled: true },
+      by: { place: 'panel' },
     });
+  });
+
+  it('keeps the question for the phones while Remote Control runs, and shows it again in the panel that comes back', async () => {
+    const provider = makeProvider();
+    const channel = makeChannel();
+    provider.setPhoneChannel(channel);
+    const first = openPanel(provider);
+    const { outcome } = ask(provider, QUESTION);
+
+    first.dispose();
+
+    // Losing one surface does not answer the question (§7.4).
+    expect(await isSettled(outcome)).toBe(false);
+    expect(channel.withdrawDialog).not.toHaveBeenCalled();
+
+    const second = openPanel(provider);
+    expect(second.postMessage).toHaveBeenCalledWith(QUESTION);
+    second.sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: '1. Keep — Leave it.' });
+    await expect(outcome).resolves.toMatchObject({ answer: { value: '1. Keep — Leave it.' } });
+  });
+
+  it('dismisses the questions kept for the phones when Remote Control stops while the panel is closed', async () => {
+    const provider = makeProvider();
+    provider.setPhoneChannel(makeChannel());
+    const panel = openPanel(provider);
+    const { outcome } = ask(provider, QUESTION);
+    panel.dispose();
+
+    // Nothing shows the question any more.
+    provider.setPhoneChannel(undefined);
+
+    await expect(outcome).resolves.toMatchObject({ kind: 'answered', answer: { cancelled: true } });
+  });
+
+  it('keeps the panel\'s questions open when Remote Control stops while the panel is open', async () => {
+    const provider = makeProvider();
+    provider.setPhoneChannel(makeChannel());
+    openPanel(provider);
+    const { outcome } = ask(provider, QUESTION);
+
+    provider.setPhoneChannel(undefined);
+
+    expect(await isSettled(outcome)).toBe(false);
   });
 });
 
@@ -1750,27 +1817,79 @@ describe('WingmanViewProvider — a message from a phone', () => {
 
   it('settles the question when the phone answers it', async () => {
     const { provider, postMessage } = resolveProvider();
-    const pending = provider.postUiDialog({
-      type: 'uiDialog',
-      id: 'req-1',
-      kind: 'select',
-      question: 'Allow?',
-      options: [],
-    });
+    const { outcome } = ask(provider, { type: 'uiDialog', id: 'req-1', kind: 'select', question: 'Allow?', options: [] });
     provider.handleRemoteClientMessage('device-1', {
       type: 'uiDialogAnswer',
       id: 'req-1',
       value: 'yes',
     });
-    expect(await pending).toEqual({ type: 'uiDialogAnswer', id: 'req-1', value: 'yes' });
+    expect(await outcome).toEqual({
+      kind: 'answered',
+      answer: { value: 'yes' },
+      by: { place: 'phone', deviceId: 'device-1' },
+    });
     // The card in the panel is withdrawn: the question was answered on the
-    // phone, and the panel must not offer it again.
-    const cancels = postMessage.mock.calls
-      .map((call) => call[0] as { type: string; id?: string; reason?: string })
-      .filter((message) => message.type === 'uiDialogCancel');
-    expect(cancels).toEqual([
-      { type: 'uiDialogCancel', id: 'req-1', reason: 'answeredElsewhere' },
+    // phone, and the panel must not offer it again. It says what the answer was.
+    expect(panelCancels(postMessage)).toEqual([
+      { type: 'uiDialogCancel', id: 'req-1', reason: 'answeredElsewhere', answer: { value: 'yes' } },
     ]);
+  });
+
+  it('tells a phone whose answer came second, with the answer that counts', () => {
+    const { provider, sendMessage } = resolveProvider();
+    const channel = makeChannel();
+    provider.setPhoneChannel(channel);
+    ask(provider, QUESTION);
+    sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: '1. Keep — Leave it.' });
+
+    provider.handleRemoteClientMessage('device-1', { type: 'uiDialogAnswer', id: 'req-1', value: '2. Rewrite — Replace it.' });
+
+    expect(channel.postTo).toHaveBeenCalledWith('device-1', {
+      type: 'uiDialogCancel',
+      id: 'req-1',
+      reason: 'alreadyAnswered',
+      answer: { value: '1. Keep — Leave it.' },
+    });
+  });
+
+  it('tells the panel when its answer came second', () => {
+    const { provider, sendMessage, postMessage } = resolveProvider();
+    provider.setPhoneChannel(makeChannel());
+    ask(provider, QUESTION);
+    provider.handleRemoteClientMessage('device-1', { type: 'uiDialogAnswer', id: 'req-1', cancelled: true });
+    postMessage.mockClear();
+
+    sendMessage({ type: 'uiDialogAnswer', id: 'req-1', value: '1. Keep — Leave it.' });
+
+    expect(panelCancels(postMessage)).toEqual([
+      { type: 'uiDialogCancel', id: 'req-1', reason: 'alreadyAnswered', answer: { cancelled: true } },
+    ]);
+  });
+
+  it('refuses a phone\'s text for a Yes / No question, and keeps it open', async () => {
+    const { provider } = resolveProvider();
+    const { outcome } = ask(provider, { type: 'uiDialog', id: 'c', kind: 'confirm', question: 'Sure?', options: [] });
+    provider.handleRemoteClientMessage('device-1', { type: 'uiDialogAnswer', id: 'c', value: 'Yes' });
+    expect(await isSettled(outcome)).toBe(false);
+    provider.handleRemoteClientMessage('device-1', { type: 'uiDialogAnswer', id: 'c', confirmed: true });
+    await expect(outcome).resolves.toMatchObject({ answer: { confirmed: true } });
+  });
+
+  it('offers every question to the phones, and takes it back from all but the phone that answered', () => {
+    const { provider } = resolveProvider();
+    const channel = makeChannel();
+    provider.setPhoneChannel(channel);
+    const broker = new DialogBroker();
+    provider.setDialogBroker(broker);
+    const card: UiDialogMessage = { type: 'uiDialog', id: 'q', kind: 'select', question: 'Allow?', options: [], plainText: true };
+    void broker.open(card);
+
+    // A permission prompt VS Code shows in a quick pick: the panel has no card.
+    provider.offerDialogToPhones(card);
+    expect(channel.post).toHaveBeenCalledWith(card);
+
+    provider.handleRemoteClientMessage('device-2', { type: 'uiDialogAnswer', id: 'q', value: 'Allow once' });
+    expect(channel.withdrawDialog).toHaveBeenCalledWith('q', 'device-2', 'answeredElsewhere', { value: 'Allow once' });
   });
 
   it('ignores an answer for a question that is not open', () => {
@@ -1787,17 +1906,14 @@ describe('WingmanViewProvider — a message from a phone', () => {
   it('gives a phone the status, the transcript and the open questions', async () => {
     const { provider } = resolveProvider();
     provider.setPiStatus({ kind: 'found', version: '1.5.2', path: '/pi' });
-    provider.postUiDialog({
-      type: 'uiDialog',
-      id: 'req-1',
-      kind: 'select',
-      question: 'Allow?',
-      options: [],
-    });
+    const { broker } = ask(provider, { type: 'uiDialog', id: 'req-1', kind: 'select', question: 'Allow?', options: [] });
+    // A question VS Code shows in its own dialog is a phone's to answer too.
+    void broker.open({ type: 'uiDialog', id: 'req-2', kind: 'confirm', question: 'Sure?', options: [] });
     expect(provider.catchupStatus().map((message) => message.type)).toEqual(['piStatus']);
     expect(await provider.catchupMessages()).toEqual([{ role: 'user', content: 'hello' }]);
     expect(provider.catchupDialogs().map((message) => (message as UiDialogMessage).id)).toEqual([
       'req-1',
+      'req-2',
     ]);
   });
 
@@ -1977,6 +2093,79 @@ describe('WingmanViewProvider — the phones and a replaced session', () => {
   });
 });
 
+// ─── A long answer and the phones (remote-control.md §7.2) ────────────────────
+
+describe('WingmanViewProvider — a long answer and the phones', () => {
+  it('gives pi the whole answer, and every phone a note that fits one frame', async () => {
+    // VS Code's own editor is not bounded: what the user wrote at the computer
+    // goes to pi whole. The phones are told it was answered, with a record of
+    // the answer the broker has already cut — never the whole text.
+    const { view, sendMessage } = makeWebviewView();
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    const sessions = new Map<string, FakePhoneSession>();
+    const key = base64Encode(new Uint8Array(32).fill(7));
+    const hub = new ViewHub({
+      crypto: webcrypto as unknown as RemoteCrypto,
+      room: 'room-1',
+      version: '0.5.0',
+      devices: {
+        list: async () => [
+          { id: 'device-1', name: 'one phone', pairedAt: 0, key },
+          { id: 'device-2', name: 'another phone', pairedAt: 0, key },
+        ],
+      } as unknown as DeviceStore,
+      send: () => true,
+      bridge: provider,
+      sessionFactory: (options) => {
+        const session = new FakePhoneSession(options);
+        sessions.set(options.deviceId, session);
+        return session;
+      },
+    });
+    provider.setPhoneChannel(hub);
+    provider.resolveWebviewView(
+      view,
+      {} as vscode.WebviewViewResolveContext,
+      { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
+    );
+    sendMessage({ type: 'ready' });
+    for (const device of ['device-1', 'device-2']) {
+      await hub.onFrame(device, 'x');
+      sessions.get(device)?.greet();
+      await hub.catchup(device);
+    }
+
+    const broker = new DialogBroker();
+    provider.setDialogBroker(broker);
+    const card: UiDialogMessage = { type: 'uiDialog', id: 'ed', kind: 'editor', question: 'Edit', options: [], prefill: '' };
+    const outcome = broker.open(card);
+    provider.offerDialogToPhones(card);
+    // Larger than a relay frame, in two-byte characters.
+    const whole = 'ж'.repeat(RELAY_MAX_FRAME_BYTES);
+    broker.settle('ed', { value: whole }, { place: 'native' });
+
+    await expect(outcome).resolves.toMatchObject({ answer: { value: whole } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (const device of ['device-1', 'device-2']) {
+      const cancels = (sessions.get(device)?.messages() ?? []).filter((m) => m.type === 'uiDialogCancel');
+      expect(cancels, device).toHaveLength(1);
+      const note = cancels[0] as { answer?: { value?: string } };
+      expect(note.answer?.value?.length, device).toBeLessThanOrEqual(SETTLED_NOTE_CHARS);
+      expect(sizeOfJson(note), device).toBeLessThan(REMOTE_PART_BYTES);
+    }
+
+    // A phone whose answer came second is told with the same record.
+    provider.handleRemoteClientMessage('device-2', { type: 'uiDialogAnswer', id: 'ed', value: 'mine' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const late = (sessions.get('device-2')?.messages() ?? []).filter(
+      (m) => m.type === 'uiDialogCancel' && (m as { reason?: string }).reason === 'alreadyAnswered',
+    );
+    expect(late).toHaveLength(1);
+    expect(sizeOfJson(late[0])).toBeLessThan(REMOTE_PART_BYTES);
+  });
+});
+
 // ─── The audit of stage 3c ────────────────────────────────────────────────────
 
 describe('WingmanViewProvider — each surface its own answer', () => {
@@ -2053,13 +2242,14 @@ describe('WingmanViewProvider — each surface its own answer', () => {
 
   it('withdraws a card from the phones when it times out, panel or no panel', () => {
     const { provider, channel } = withChannel();
-    void provider.postUiDialog({ type: 'uiDialog', id: 'req-1', kind: 'select', question: 'Allow?', options: [] });
-    channel.post.mockClear();
-    provider.cancelPendingDialog('req-1', 'timeout');
-    expect(channel.post).toHaveBeenCalledWith({ type: 'uiDialogCancel', id: 'req-1', reason: 'timeout' });
+    const card: UiDialogMessage = { type: 'uiDialog', id: 'req-1', kind: 'select', question: 'Allow?', options: [] };
+    const { broker } = ask(provider, card);
+    provider.offerDialogToPhones(card);
+    broker.expire('req-1');
+    expect(channel.withdrawDialog).toHaveBeenCalledWith('req-1', undefined, 'timeout', undefined);
   });
 
-  it('withdraws the phones\' cards when the panel that would answer them goes', () => {
+  it('keeps the phones\' cards when the panel goes while Remote Control runs', () => {
     const { view, sendMessage } = makeWebviewView();
     let dispose: (() => void) | undefined;
     (view as unknown as { onDidDispose: (cb: () => void) => unknown }).onDidDispose = (cb) => {
@@ -2076,9 +2266,24 @@ describe('WingmanViewProvider — each surface its own answer', () => {
       { isCancellationRequested: false, onCancellationRequested: () => new vscode.Disposable(() => {}) },
     );
     sendMessage({ type: 'ready' });
-    void provider.postUiDialog({ type: 'uiDialog', id: 'req-1', kind: 'select', question: 'Allow?', options: [] });
+    const card: UiDialogMessage = { type: 'uiDialog', id: 'req-1', kind: 'select', question: 'Allow?', options: [] };
+    const { broker } = ask(provider, card);
+    provider.offerDialogToPhones(card);
     dispose?.();
-    expect(channel.withdrawDialog).toHaveBeenCalledWith('req-1', undefined, 'answeredElsewhere');
+    // Losing one surface does not answer the question (§7.4): the phones keep it.
+    expect(channel.withdrawDialog).not.toHaveBeenCalled();
+    expect(broker.isOpen('req-1')).toBe(true);
+  });
+
+  it('does not withdraw the phones\' cards one by one when the session is replaced', () => {
+    const { provider, channel } = withChannel();
+    const card: UiDialogMessage = { type: 'uiDialog', id: 'req-1', kind: 'select', question: 'Allow?', options: [] };
+    ask(provider, card);
+    provider.offerDialogToPhones(card);
+    provider.postSessionReset();
+    // The hub's reset tells every phone that the whole session was replaced.
+    expect(channel.resetSession).toHaveBeenCalledTimes(1);
+    expect(channel.withdrawDialog).not.toHaveBeenCalled();
   });
 });
 

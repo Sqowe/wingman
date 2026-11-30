@@ -31,9 +31,9 @@ const {
   mockExecuteCommand,
 } = vi.hoisted(() => ({
   mockCreateQuickPick: vi.fn<() => unknown>(),
-  mockShowQuickPick: vi.fn<(items: string[], opts?: unknown) => Promise<string | undefined>>(),
+  mockShowQuickPick: vi.fn<(items: string[], opts?: unknown, token?: TokenLike) => Promise<string | undefined>>(),
   mockShowWarningMessage: vi.fn<(msg: string, ...rest: unknown[]) => Promise<string | undefined>>(),
-  mockShowInputBox: vi.fn<(opts?: unknown) => Promise<string | undefined>>(),
+  mockShowInputBox: vi.fn<(opts?: unknown, token?: TokenLike) => Promise<string | undefined>>(),
   mockShowInformationMessage: vi.fn<(msg: string, ...rest: unknown[]) => Promise<string | undefined>>(),
   mockShowErrorMessage: vi.fn<(msg: string, ...rest: unknown[]) => Promise<string | undefined>>(),
   mockOpenTextDocument: vi.fn<(opts?: unknown) => Promise<{ getText: () => string; isClosed: boolean }>>(),
@@ -41,7 +41,16 @@ const {
   mockExecuteCommand: vi.fn<(cmd: string, ...args: unknown[]) => Promise<unknown>>(),
 }));
 
-vi.mock('vscode', () => ({
+/** The part of a cancellation token the fakes read. */
+interface TokenLike {
+  isCancellationRequested: boolean;
+  onCancellationRequested(listener: () => void): unknown;
+}
+
+vi.mock('vscode', async () => ({
+  // The shared double mirrors VS Code's: a cancelled token resolves the
+  // dialog it was given to `undefined`, as the user's Escape does.
+  CancellationTokenSource: (await import('../__mocks__/vscode')).CancellationTokenSource,
   window: {
     createQuickPick: () => mockCreateQuickPick(),
     showQuickPick: (...args: unknown[]) => mockShowQuickPick(...(args as Parameters<typeof mockShowQuickPick>)),
@@ -73,7 +82,15 @@ vi.mock('vscode', () => ({
 
 import { UiProtocolBridge } from './bridge';
 import type { RpcEvent } from '../agent/transport';
-import type { UiDialogAnswerMessage, UiDialogMessage } from '../shared/messages';
+import type { UiDialogAnswerValue, UiDialogMessage } from '../shared/messages';
+import { MAX_DIALOG_ANSWER_CHARS, MAX_EDITOR_ANSWER_CHARS } from '../shared/limits';
+import type {
+  DialogAnswerer,
+  DialogBroker,
+  DialogSettleResult,
+  DialogSettlement,
+  DialogWithdrawReason,
+} from './dialog-broker';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -104,66 +121,105 @@ function makeTransport(running = true): MockTransport {
   return t;
 }
 
+/** A place that was taken back, as the provider double records it. */
+interface Withdrawal {
+  id: string;
+  reason: DialogWithdrawReason;
+  settled?: DialogSettlement;
+}
+
 /**
- * Provider double.
+ * Provider double — the panel's and the phones' side of the broker, as the
+ * real provider plays it.
  *
- * `postUiDialog` returns undefined by default, so a bridge under test falls back
+ * `showDialogCard` returns false by default, so a bridge under test falls back
  * to the native dialog unless a test opts into the card path with
  * `provider.acceptCards()`. That keeps the pre-existing quick pick assertions
  * meaningful: they exercise the fallback that ships whenever the webview is not
- * available.
+ * available. Every question is offered to the phones whatever the panel does,
+ * and `answerFromPhone` plays a phone's answer.
  */
 function makeProvider() {
-  /** Resolvers for cards the fake accepted, keyed by request id. */
-  const openCards = new Map<string, (answer: UiDialogAnswerMessage) => void>();
-  /** Every card the bridge tried to post, in order. */
+  let broker: DialogBroker | undefined;
+  /** Every card the bridge tried to show in the panel, in order. */
   const posted: UiDialogMessage[] = [];
+  /** Every card the bridge offered to the phones, in order. */
+  const offered: UiDialogMessage[] = [];
+  const panelWithdrawals: Withdrawal[] = [];
+  const phoneWithdrawals: Withdrawal[] = [];
   let accepting = false;
+  let remote = false;
+
+  const record = (into: Withdrawal[], id: string) => ({
+    withdraw: (reason: DialogWithdrawReason, settled?: DialogSettlement) => {
+      into.push({ id, reason, ...(settled ? { settled } : {}) });
+    },
+  });
+
+  /** Settle through the broker — what the real provider does with an answer. */
+  const offer = (id: string, answer: UiDialogAnswerValue, by: DialogAnswerer): DialogSettleResult => {
+    if (!broker) throw new Error('the bridge never handed over its broker');
+    return broker.settle(id, answer, by);
+  };
+  /** Settle as the panel's card, and insist that it won. */
+  const answerAsPanel = (id: string, answer: UiDialogAnswerValue): void => {
+    const result = offer(id, answer, { place: 'panel' });
+    if (result.status !== 'settled') throw new Error(`no open question for id ${id}: ${result.status}`);
+  };
 
   const provider = {
     postUiStatus: vi.fn<(label: string, value: string | null) => void>(),
     postUiWidget: vi.fn<(id: string, options: string[] | null, value: string) => void>(),
     postUiTitle: vi.fn<(title: string) => void>(),
     postUiSetEditorText: vi.fn<(text: string) => void>(),
-    postUiDialogCancel: vi.fn<(id: string, reason: 'timeout' | 'sessionReset' | 'agentStopped') => void>(),
 
-    // Mirrors the real provider: withdraw the card AND settle its promise, so a
-    // bridge awaiting it does not leak the frame. Typed to the same narrow reason
-    // union as the real signature, so a bad reason fails the build here too.
-    cancelPendingDialog: vi.fn((id: string, _reason: 'timeout' | 'sessionReset' | 'agentStopped') => {
-      const resolve = openCards.get(id);
-      if (!resolve) return;
-      openCards.delete(id);
-      resolve({ type: 'uiDialogAnswer', id, cancelled: true });
-    }),
-
-    postUiDialog(card: UiDialogMessage): Promise<UiDialogAnswerMessage> | undefined {
+    setDialogBroker(b: DialogBroker) {
+      broker = b;
+    },
+    isRemoteRunning: () => remote,
+    showDialogCard(card: UiDialogMessage): boolean {
       posted.push(card);
-      if (!accepting) return undefined; // webview unavailable -> host falls back
-      return new Promise<UiDialogAnswerMessage>((resolve) => {
-        openCards.set(card.id, resolve);
-      });
+      if (!accepting || !broker) return false; // webview unavailable -> host falls back
+      return broker.attach(card.id, 'panel', record(panelWithdrawals, card.id));
+    },
+    offerDialogToPhones(card: UiDialogMessage): void {
+      offered.push(card);
+      broker?.attach(card.id, 'phones', record(phoneWithdrawals, card.id));
     },
 
     /** Behave like a ready webview: cards are shown and await an answer. */
     acceptCards() {
       accepting = true;
     },
-    /** The cards the bridge posted (whether or not they were accepted). */
+    /** Remote Control runs in this window: a phone may answer. */
+    startRemote() {
+      remote = true;
+    },
+    /** The cards the bridge tried to show in the panel (whether or not they were shown). */
     postedCards: posted,
+    /** The cards the bridge offered to the phones. */
+    offeredCards: offered,
+    panelWithdrawals,
+    phoneWithdrawals,
     /** Answer an open card the way the webview would. */
     answerCard(id: string, value: string) {
-      const resolve = openCards.get(id);
-      if (!resolve) throw new Error(`no open card for id ${id}`);
-      openCards.delete(id);
-      resolve({ type: 'uiDialogAnswer', id, value });
+      answerAsPanel(id, { value });
+    },
+    /** Answer an open `confirm` card the way the webview would. */
+    confirmCard(id: string, confirmed: boolean) {
+      answerAsPanel(id, { confirmed });
     },
     /** Dismiss an open card the way the webview's Dismiss control would. */
     dismissCard(id: string) {
-      const resolve = openCards.get(id);
-      if (!resolve) throw new Error(`no open card for id ${id}`);
-      openCards.delete(id);
-      resolve({ type: 'uiDialogAnswer', id, cancelled: true });
+      answerAsPanel(id, { cancelled: true });
+    },
+    /** A phone answers. */
+    answerFromPhone(id: string, answer: UiDialogAnswerValue, deviceId = 'phone-1'): DialogSettleResult {
+      return offer(id, answer, { place: 'phone', deviceId });
+    },
+    /** The session is replaced — what the real provider does on a reset. */
+    resetSession(): number {
+      return broker?.endAll('sessionReset') ?? 0;
     },
   };
   return provider;
@@ -1391,12 +1447,10 @@ describe('UiProtocolBridge — question cards', () => {
   // ── Fallback when the card cannot be shown (design doc §3) ───────────────
 
   it('falls back to the quick pick when the webview is unavailable', async () => {
-    // provider.acceptCards() NOT called: postUiDialog returns undefined.
+    // provider.acceptCards() NOT called: showDialogCard returns false.
     bridge.handleEvent(makeRequest('select', { options: LONG_OPTIONS }));
 
-    // It tried the card first, then opened the native widget. The fallback
-    // happens after an await inside _handleSelect, so wait for the widget
-    // rather than asserting synchronously.
+    // It tried the card first, then opened the native widget.
     expect(provider.postedCards).toHaveLength(1);
     await vi.waitFor(() => expect(mockCreateQuickPick).toHaveBeenCalled());
     const pick = lastQuickPick();
@@ -1408,10 +1462,10 @@ describe('UiProtocolBridge — question cards', () => {
     expect(transport.sentRaw[0]).toMatchObject({ value: LONG_OPTIONS[1] });
   });
 
-  it('falls back when postUiDialog throws', async () => {
+  it('falls back when showDialogCard throws', async () => {
     // An older or partially-initialised provider must not strand pi.
     const throwing = {
-      postUiDialog: () => { throw new Error('provider exploded'); },
+      showDialogCard: () => { throw new Error('provider exploded'); },
     };
     bridge.setProvider(throwing as never);
     bridge.handleEvent(makeRequest('select', { options: LONG_OPTIONS }));
@@ -1702,14 +1756,14 @@ describe('UiProtocolBridge — question cards', () => {
       await vi.waitFor(() => expect(provider.postedCards).toHaveLength(1));
 
       vi.advanceTimersByTime(5_001);
-      // The card is withdrawn AND its promise settled, so the await in
-      // _askViaCard completes rather than leaking. pi auto-resolved its own side,
-      // and the expired-id marker makes the resulting response a no-op.
-      expect(provider.cancelPendingDialog).toHaveBeenCalledWith('test-id-1', 'timeout');
+      // The card is withdrawn — from the panel and from the phones — and the
+      // question is over: pi auto-resolved its own side, so nothing is written.
+      expect(provider.panelWithdrawals).toEqual([{ id: 'test-id-1', reason: 'timeout' }]);
+      expect(provider.phoneWithdrawals).toEqual([{ id: 'test-id-1', reason: 'timeout' }]);
       await Promise.resolve();
       expect(transport.sentRaw).toHaveLength(0);
 
-      // The card is gone, so a racing answer has nothing to resolve.
+      // The question is closed, so a racing answer has nothing to settle.
       expect(() => provider.answerCard('test-id-1', LONG_OPTIONS[0])).toThrow();
       expect(transport.sentRaw).toHaveLength(0);
     } finally {
@@ -1723,7 +1777,10 @@ describe('UiProtocolBridge — question cards', () => {
     await vi.waitFor(() => expect(provider.postedCards).toHaveLength(1));
 
     bridge.dispose();
-    provider.answerCard('test-id-1', LONG_OPTIONS[0]);
+    // The card was taken back with the bridge, and an answer after it is
+    // an answer to nothing.
+    expect(provider.panelWithdrawals).toEqual([{ id: 'test-id-1', reason: 'agentStopped' }]);
+    expect(provider.answerFromPhone('test-id-1', { value: LONG_OPTIONS[0] }).status).toBe('unknown');
     await Promise.resolve();
 
     // The transport is gone; nothing is written and nothing throws.
@@ -1737,8 +1794,8 @@ describe('UiProtocolBridge — question cards', () => {
 
     provider.answerCard('test-id-1', LONG_OPTIONS[0]);
     await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
-    // A second resolve of the same promise is a no-op (the fake throws if the id
-    // is gone, which is itself the guarantee we want).
+    // A second answer is refused by the broker (the fake throws when it does
+    // not win, which is itself the guarantee we want).
     expect(() => provider.answerCard('test-id-1', LONG_OPTIONS[1])).toThrow();
     expect(transport.sentRaw).toHaveLength(1);
   });
@@ -1746,5 +1803,411 @@ describe('UiProtocolBridge — question cards', () => {
   it('consumes the request either way, so it never leaks to the webview', () => {
     provider.acceptCards();
     expect(bridge.handleEvent(makeRequest('select', { options: LONG_OPTIONS }))).toBe(true);
+  });
+});
+
+// ─── Every surface, the first answer wins (remote-control.md §7) ──────────────
+
+describe('UiProtocolBridge — every surface, the first answer wins', () => {
+  let bridge: UiProtocolBridge;
+  let transport: ReturnType<typeof makeTransport>;
+  let provider: ReturnType<typeof makeProvider>;
+  let lastQuickPick: () => FakeQuickPick;
+
+  /** bash-restrictions' permission prompt, as it arrives (pi-bash-restrictions index.js). */
+  const BASH_TITLE = 'Bash restriction\n\n  rm -rf build/*_tmp && ls *.log';
+  const BASH_OPTIONS = ['Allow once', 'Deny', 'Deny & suggest alternative'];
+
+  /** An input box that stays open until its token is cancelled. */
+  function inputBoxUntilCancelled(): void {
+    mockShowInputBox.mockImplementation(
+      (_opts, token) => new Promise((resolve) => token?.onCancellationRequested(() => resolve(undefined))),
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    lastQuickPick = installQuickPickFake();
+    bridge = new UiProtocolBridge(makeOutputChannel());
+    transport = makeTransport();
+    provider = makeProvider();
+    bridge.setTransport(transport as unknown as import('../agent/transport').AgentTransport);
+    bridge.setProvider(provider as unknown as import('../webview/provider').WingmanViewProvider);
+  });
+
+  // ── The phones are offered every question ─────────────────────────────────
+
+  it('offers the permission prompt to the phones as exact text, while VS Code keeps its quick pick', () => {
+    bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS }));
+
+    expect(lastQuickPick().shown).toBe(true);
+    expect(provider.offeredCards).toHaveLength(1);
+    const card = provider.offeredCards[0];
+    expect(card).toMatchObject({ kind: 'select', plainText: true });
+    // The title exactly as pi sent it: as markdown, `*` and `_` would change the command.
+    expect(card.question).toBe(BASH_TITLE);
+    expect(card.options.map((o) => o.raw)).toEqual(BASH_OPTIONS);
+  });
+
+  it('offers a card-shaped question to the phones as the panel draws it', async () => {
+    provider.acceptCards();
+    bridge.handleEvent(makeRequest('select', {
+      title: 'How?',
+      options: ['1. Keep — Leave it.', '2. Rewrite — Replace it.'],
+    }));
+    expect(provider.offeredCards).toEqual(provider.postedCards);
+    expect(provider.offeredCards[0].plainText).toBeUndefined();
+  });
+
+  it('draws a short question in the chat style as exact text too', () => {
+    provider.acceptCards();
+    bridge.setDialogStyle('chat');
+    bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS }));
+    expect(provider.postedCards[0]).toMatchObject({ question: BASH_TITLE, plainText: true });
+  });
+
+  it('offers a plain input to the phones as a text card with its placeholder', () => {
+    inputBoxUntilCancelled();
+    bridge.handleEvent(makeRequest('input', { title: 'Suggest an alternative approach', placeholder: 'e.g. "read the file instead"' }));
+    expect(mockShowInputBox).toHaveBeenCalled();
+    expect(provider.offeredCards[0]).toMatchObject({
+      kind: 'text',
+      question: 'Suggest an alternative approach',
+      options: [],
+      placeholder: 'e.g. "read the file instead"',
+      plainText: true,
+    });
+  });
+
+  it('offers a confirm and an editor to the phones', () => {
+    mockShowWarningMessage.mockReturnValue(new Promise(() => undefined));
+    bridge.handleEvent(makeRequest('confirm', { id: 'c', title: 'Clear session?', message: 'All messages will be lost.' }));
+    mockOpenTextDocument.mockReturnValue(new Promise(() => undefined));
+    bridge.handleEvent(makeRequest('editor', { id: 'e', title: 'Edit the plan', prefill: 'step 1\nstep 2' }));
+
+    expect(provider.offeredCards[0]).toMatchObject({
+      id: 'c',
+      kind: 'confirm',
+      question: 'Clear session?\n\nAll messages will be lost.',
+      plainText: true,
+    });
+    expect(provider.offeredCards[1]).toMatchObject({
+      id: 'e',
+      kind: 'editor',
+      question: 'Edit the plan',
+      prefill: 'step 1\nstep 2',
+      plainText: true,
+    });
+  });
+
+  it('tells the card when pi stops waiting', () => {
+    const before = Date.now();
+    bridge.handleEvent(makeRequest('select', { id: 'timed', options: BASH_OPTIONS, timeout: 300_000 }));
+    bridge.handleEvent(makeRequest('select', { id: 'untimed', options: BASH_OPTIONS }));
+    const [timed, untimed] = provider.offeredCards;
+    expect(timed.expiresAt).toBeGreaterThanOrEqual(before + 300_000);
+    expect(timed.expiresAt).toBeLessThanOrEqual(Date.now() + 300_000);
+    expect(untimed.expiresAt).toBeUndefined();
+    bridge.dispose();
+  });
+
+  // ── The first answer wins ─────────────────────────────────────────────────
+
+  it('takes the phone\'s answer, and closes the quick pick without answering for it', async () => {
+    bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS }));
+    const pick = lastQuickPick();
+
+    expect(provider.answerFromPhone('test-id-1', { value: 'Allow once' })).toEqual({ status: 'settled' });
+
+    // The pick is hidden — and its hide is not read as the user's Escape.
+    expect(pick.disposed).toBe(true);
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', value: 'Allow once' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(transport.sentRaw).toHaveLength(1);
+  });
+
+  it('takes the quick pick\'s answer, and takes the phones\' card back with it', async () => {
+    bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS }));
+    lastQuickPick().accept(1);
+
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toMatchObject({ value: 'Deny' });
+    expect(provider.phoneWithdrawals).toEqual([{
+      id: 'test-id-1',
+      reason: 'answeredElsewhere',
+      settled: { answer: { value: 'Deny' }, by: { place: 'native' } },
+    }]);
+    // The phone that answers a moment later is told it lost, with the answer that counts.
+    expect(provider.answerFromPhone('test-id-1', { value: 'Allow once' })).toEqual({
+      status: 'late',
+      winner: { answer: { value: 'Deny' }, by: { place: 'native' } },
+    });
+    expect(transport.sentRaw).toHaveLength(1);
+  });
+
+  it('counts Escape on the quick pick as the answer, as it always was', async () => {
+    bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS }));
+    lastQuickPick().hide();
+
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', cancelled: true });
+    expect(provider.phoneWithdrawals[0]?.settled?.answer).toEqual({ cancelled: true });
+  });
+
+  it('takes the phone\'s answer to a plain input, and cancels the input box without answering for it', async () => {
+    inputBoxUntilCancelled();
+    bridge.handleEvent(makeRequest('input', { title: 'Suggest an alternative approach' }));
+    await vi.waitFor(() => expect(mockShowInputBox).toHaveBeenCalled());
+    const token = mockShowInputBox.mock.calls[0][1];
+
+    provider.answerFromPhone('test-id-1', { value: 'read the file instead' });
+
+    expect(token?.isCancellationRequested).toBe(true);
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', value: 'read the file instead' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(transport.sentRaw).toHaveLength(1);
+  });
+
+  it('takes the panel card back when a phone answers first', async () => {
+    provider.acceptCards();
+    bridge.handleEvent(makeRequest('select', { options: ['1. Keep — Leave it.', '2. Rewrite — Replace it.'] }));
+    provider.answerFromPhone('test-id-1', { value: '2. Rewrite — Replace it.' }, 'phone-7');
+
+    expect(provider.panelWithdrawals).toEqual([{
+      id: 'test-id-1',
+      reason: 'answeredElsewhere',
+      settled: { answer: { value: '2. Rewrite — Replace it.' }, by: { place: 'phone', deviceId: 'phone-7' } },
+    }]);
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toMatchObject({ value: '2. Rewrite — Replace it.' });
+  });
+
+  // ── confirm ───────────────────────────────────────────────────────────────
+
+  it('keeps the modal for a confirm while Remote Control is off', async () => {
+    provider.acceptCards();
+    mockShowWarningMessage.mockResolvedValue('No');
+    bridge.handleEvent(makeRequest('confirm', { title: 'Clear session?' }));
+
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(mockShowWarningMessage).toHaveBeenCalled();
+    expect(provider.postedCards).toHaveLength(0);
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', confirmed: false });
+  });
+
+  it('draws a confirm as a card in the panel while Remote Control runs', async () => {
+    provider.acceptCards();
+    provider.startRemote();
+    bridge.handleEvent(makeRequest('confirm', { title: 'Clear session?' }));
+
+    expect(mockShowWarningMessage).not.toHaveBeenCalled();
+    expect(provider.postedCards[0]).toMatchObject({ kind: 'confirm' });
+    // Text cannot answer it: a phone that sends some changes nothing.
+    expect(provider.answerFromPhone('test-id-1', { value: 'Yes' }).status).toBe('refused');
+
+    provider.confirmCard('test-id-1', true);
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', confirmed: true });
+  });
+
+  it('asks a confirm in a Yes / No quick pick when Remote Control runs and the panel cannot show it', async () => {
+    provider.startRemote();
+    bridge.handleEvent(makeRequest('confirm', { title: 'Clear session?', message: 'All messages will be lost.' }));
+
+    expect(mockShowWarningMessage).not.toHaveBeenCalled();
+    const pick = lastQuickPick();
+    expect(pick.title).toBe('Clear session?');
+    expect(pick.placeholder).toBe('All messages will be lost.');
+    expect(pick.items.map((i) => i.label)).toEqual(['Yes', 'No']);
+
+    pick.accept(1);
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', confirmed: false });
+  });
+
+  it('closes the Yes / No quick pick when a phone answers the confirm', async () => {
+    provider.startRemote();
+    bridge.handleEvent(makeRequest('confirm', { title: 'Clear session?' }));
+    provider.answerFromPhone('test-id-1', { confirmed: true });
+
+    expect(lastQuickPick().disposed).toBe(true);
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', confirmed: true });
+  });
+
+  // ── editor ────────────────────────────────────────────────────────────────
+
+  it('takes the phone\'s text for an editor, and closes the document without a save prompt', async () => {
+    const fakeDoc = { getText: () => 'typed at the computer', isClosed: false, isDirty: true };
+    mockOpenTextDocument.mockResolvedValue(fakeDoc);
+    mockShowTextDocument.mockResolvedValue({ document: fakeDoc });
+    mockExecuteCommand.mockResolvedValue(undefined);
+    mockShowQuickPick.mockImplementation(
+      (_items, _opts, token) => new Promise((resolve) => token?.onCancellationRequested(() => resolve(undefined))),
+    );
+
+    bridge.handleEvent(makeRequest('editor', { title: 'Edit the plan', prefill: 'step 1' }));
+    await vi.waitFor(() => expect(mockShowQuickPick).toHaveBeenCalled());
+    provider.answerFromPhone('test-id-1', { value: 'step 1\nstep 2 from the phone' });
+
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({
+      type: 'extension_ui_response',
+      id: 'test-id-1',
+      value: 'step 1\nstep 2 from the phone',
+    });
+    // What was typed at the computer is not the answer: reverted, then closed.
+    await vi.waitFor(() => {
+      const commands = mockExecuteCommand.mock.calls.map((c) => c[0]);
+      expect(commands).toContain('workbench.action.closeActiveEditor');
+      expect(commands.indexOf('workbench.action.revertActiveEditor')).toBeLessThan(
+        commands.indexOf('workbench.action.closeActiveEditor'),
+      );
+    });
+    expect(transport.sentRaw).toHaveLength(1);
+  });
+
+  it('never shows the editor\'s prompt when a phone answered while the document was opening', async () => {
+    const fakeDoc = { getText: () => '', isClosed: false, isDirty: false };
+    let opened!: (doc: typeof fakeDoc) => void;
+    mockOpenTextDocument.mockReturnValue(new Promise((resolve) => { opened = resolve; }));
+    mockShowTextDocument.mockResolvedValue({ document: fakeDoc });
+    mockExecuteCommand.mockResolvedValue(undefined);
+
+    bridge.handleEvent(makeRequest('editor', { title: 'Edit' }));
+    await vi.waitFor(() => expect(mockOpenTextDocument).toHaveBeenCalled());
+    provider.answerFromPhone('test-id-1', { cancelled: true });
+    opened(fakeDoc);
+
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockShowTextDocument).not.toHaveBeenCalled();
+    expect(mockShowQuickPick).not.toHaveBeenCalled();
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', cancelled: true });
+  });
+
+  // ── Ending without an answer ──────────────────────────────────────────────
+
+  it('closes the quick pick and the phones\' card when pi\'s deadline passes', async () => {
+    vi.useFakeTimers();
+    try {
+      bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS, timeout: 1_000 }));
+      const pick = lastQuickPick();
+      vi.advanceTimersByTime(1_001);
+
+      expect(pick.disposed).toBe(true);
+      expect(provider.phoneWithdrawals).toEqual([{ id: 'test-id-1', reason: 'timeout' }]);
+      await Promise.resolve();
+      expect(transport.sentRaw).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('takes every question back when pi stops, and answers nothing', async () => {
+    inputBoxUntilCancelled();
+    bridge.handleEvent(makeRequest('select', { id: 'a', title: BASH_TITLE, options: BASH_OPTIONS }));
+    const pick = lastQuickPick();
+    bridge.handleEvent(makeRequest('input', { id: 'b', title: 'Why?' }));
+    await vi.waitFor(() => expect(mockShowInputBox).toHaveBeenCalled());
+
+    bridge.agentStopped();
+
+    expect(pick.disposed).toBe(true);
+    expect(mockShowInputBox.mock.calls[0][1]?.isCancellationRequested).toBe(true);
+    expect(provider.phoneWithdrawals).toEqual([
+      { id: 'a', reason: 'agentStopped' },
+      { id: 'b', reason: 'agentStopped' },
+    ]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(transport.sentRaw).toHaveLength(0);
+  });
+
+  it('takes the old pi\'s questions back when the transport is replaced, and answers the new one nothing', async () => {
+    bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS }));
+    const pick = lastQuickPick();
+    const next = makeTransport();
+    bridge.setTransport(next as unknown as import('../agent/transport').AgentTransport);
+
+    expect(pick.disposed).toBe(true);
+    expect(provider.phoneWithdrawals[0]?.reason).toBe('agentStopped');
+    // An answer arriving now must not reach the new pi under the old id.
+    expect(provider.answerFromPhone('test-id-1', { value: 'Allow once' }).status).toBe('unknown');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(next.sentRaw).toHaveLength(0);
+    expect(transport.sentRaw).toHaveLength(0);
+  });
+
+  it('writes nothing when pi is replaced between an answer and its reply', async () => {
+    bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS }));
+    // The phone wins; before the reply is written, pi is restarted.
+    expect(provider.answerFromPhone('test-id-1', { value: 'Allow once' }).status).toBe('settled');
+    const next = makeTransport();
+    bridge.setTransport(next as unknown as import('../agent/transport').AgentTransport);
+
+    await new Promise((r) => setTimeout(r, 0));
+    // The new pi never gave this id; the old one is gone.
+    expect(next.sentRaw).toHaveLength(0);
+    expect(transport.sentRaw).toHaveLength(0);
+  });
+
+  it('writes nothing when pi stops between an answer and its reply', async () => {
+    bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS }));
+    lastQuickPick().accept(0);
+    bridge.agentStopped();
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(transport.sentRaw).toHaveLength(0);
+  });
+
+  it('answers a question asked by the new pi after the old one stopped', async () => {
+    bridge.agentStopped();
+    bridge.handleEvent(makeRequest('select', { id: 'after', title: BASH_TITLE, options: BASH_OPTIONS }));
+    lastQuickPick().accept(0);
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toMatchObject({ id: 'after', value: 'Allow once' });
+  });
+
+  it('answers as cancelled rather than leave pi waiting when VS Code\'s own answer is refused', async () => {
+    // Never happens through the dialogs — each answers its question's kind,
+    // unbounded — but a refusal must not strand pi behind a closed dialog.
+    provider.startRemote();
+    bridge.handleEvent(makeRequest('confirm', { title: 'Clear session?' }));
+    (bridge as unknown as { _settleNative(id: string, answer: UiDialogAnswerValue): void })
+      ._settleNative('test-id-1', { value: 'Yes' });
+
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', cancelled: true });
+  });
+
+  it('does not bound what VS Code\'s own dialogs answer', async () => {
+    const longLine = 'x'.repeat(MAX_DIALOG_ANSWER_CHARS + 1);
+    mockShowInputBox.mockResolvedValue(longLine);
+    bridge.handleEvent(makeRequest('input', { id: 'in', title: 'Why?' }));
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'in', value: longLine });
+
+    const longText = 'y'.repeat(MAX_EDITOR_ANSWER_CHARS + 1);
+    const fakeDoc = { getText: () => longText, isClosed: false, isDirty: false };
+    mockOpenTextDocument.mockResolvedValue(fakeDoc);
+    mockShowTextDocument.mockResolvedValue({ document: fakeDoc });
+    mockShowQuickPick.mockResolvedValue('Submit');
+    mockExecuteCommand.mockResolvedValue(undefined);
+    bridge.handleEvent(makeRequest('editor', { id: 'ed', title: 'Edit' }));
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(2));
+    expect(transport.sentRaw[1]).toEqual({ type: 'extension_ui_response', id: 'ed', value: longText });
+  });
+
+  it('cancels every question when the session is replaced, VS Code\'s own dialogs included', async () => {
+    bridge.handleEvent(makeRequest('select', { title: BASH_TITLE, options: BASH_OPTIONS }));
+    const pick = lastQuickPick();
+
+    expect(provider.resetSession()).toBe(1);
+
+    expect(pick.disposed).toBe(true);
+    await vi.waitFor(() => expect(transport.sentRaw).toHaveLength(1));
+    expect(transport.sentRaw[0]).toEqual({ type: 'extension_ui_response', id: 'test-id-1', cancelled: true });
   });
 });

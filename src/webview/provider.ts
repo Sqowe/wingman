@@ -12,12 +12,13 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import * as fs from 'fs';
 import type { AgentController } from '../agent/controller';
-import type { HostMessage, PiStatus, WebviewMessage, PiCommand, SessionStats, ModelState, AttachedImage, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogAnswerMessage, UiStatusMessage, UiWidgetMessage, UiTitleMessage, ImageDropReason, SendPromptMessage, PairingCodeMessage, PromptAcceptedMessage, PromptRejectedMessage } from '../shared/messages';
-import { MAX_PROMPT_BYTES, MAX_CLIPBOARD_BYTES, MAX_PATCH_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES_PER_PROMPT, MAX_TOTAL_IMAGE_BYTES, ALLOWED_IMAGE_MIME_TYPES, type AllowedImageMimeType } from '../shared/limits';
+import type { HostMessage, PiStatus, WebviewMessage, PiCommand, SessionStats, ModelState, AttachedImage, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogAnswerMessage, UiDialogAnswerValue, UiDialogCancelMessage, UiStatusMessage, UiWidgetMessage, UiTitleMessage, ImageDropReason, SendPromptMessage, PairingCodeMessage, PromptAcceptedMessage, PromptRejectedMessage } from '../shared/messages';
+import { MAX_PROMPT_BYTES, MAX_EDITOR_ANSWER_CHARS, MAX_CLIPBOARD_BYTES, MAX_PATCH_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES_PER_PROMPT, MAX_TOTAL_IMAGE_BYTES, ALLOWED_IMAGE_MIME_TYPES, type AllowedImageMimeType } from '../shared/limits';
 import { isWithinOrEqualDir, isSameDir } from '../shared/path-guard';
 import type { RpcEvent } from '../agent/transport';
 import type { DiffService } from '../diff/diff-service';
 import type { PhoneChannel } from '../remote/view-hub';
+import type { DialogBroker, DialogSettlement, DialogWithdrawReason } from '../ui-protocol/dialog-broker';
 
 /**
  * Where a prompt came from — the surface its answer goes back to.
@@ -56,16 +57,6 @@ const COPY_RATE_LIMIT_MS = 200;
 
 /** Maximum openExternal calls per window (prevents browser-window spam). */
 const OPEN_EXTERNAL_RATE_LIMIT_MS = 500;
-
-/**
- * Maximum characters accepted in a question-card answer.
- *
- * A single-choice answer echoes back an option pi itself sent, and a
- * multiple-choice answer is a short list of indices, so anything larger than
- * this is malformed or hostile. Generous enough for a long option string that
- * carried a folded-in description.
- */
-const MAX_DIALOG_ANSWER_CHARS = 8_192;
 
 /**
  * How many pairing cards the host keeps for the webview.
@@ -160,18 +151,20 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    */
   private _phone?: PhoneChannel;
   /**
-   * Question cards awaiting an answer from the webview, keyed by pi's request id.
-   *
-   * `resolve` settles the promise `postUiDialog` returned to the bridge, which
-   * then writes the single `extension_ui_response` pi is blocking on. An entry
-   * lives here only while the question is open; every exit path (answer,
-   * dismissal, withdrawal, webview teardown) removes it and resolves exactly
-   * once, so a blocking request can never be orphaned.
+   * The owner of every blocking question while it is open — handed over by
+   * the bridge (design doc §7.2). The panel's card and the phones' cards are
+   * two of its places; their answers go to it, and the first one wins.
    */
-  private _pendingDialogs = new Map<string, {
-    resolve: (answer: UiDialogAnswerMessage) => void;
-    message: UiDialogMessage;
-  }>();
+  private _broker?: DialogBroker;
+  /**
+   * The open questions this panel shows as a card, keyed by pi's request id.
+   *
+   * Re-posted when the panel says `ready`, so that a question is not lost to
+   * a reload. A card stays here until its question is over — also while the
+   * panel is closed, if Remote Control keeps the question open for the
+   * phones: it is shown again when the panel comes back (§7.4).
+   */
+  private readonly _panelCards = new Map<string, UiDialogMessage>();
 
   constructor(private readonly _extensionUri: vscode.Uri) {}
 
@@ -293,8 +286,8 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
             // Re-post any question card still awaiting an answer. The request id
             // is unchanged, so an answer after a webview reload still correlates
             // (design doc §6). pi is blocked on these, so they must not be lost.
-            for (const [, pending] of this._pendingDialogs) {
-              this._postToWebview(pending.message);
+            for (const card of this._panelCards.values()) {
+              this._postToWebview(card);
             }
             break;
 
@@ -357,9 +350,20 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
       this._view = undefined;
       this._pendingEvents = [];
       this._pendingEventBytes = 0;
-      // The surface that was going to answer these is gone. Cancel them so the
-      // bridge answers pi rather than leaving it blocked on a dead webview.
-      this._cancelPendingDialogs('webview disposed', 'answeredElsewhere');
+      if (this._phone) {
+        // Remote Control runs: losing one surface does not answer the
+        // question. The phones keep it, and the panel shows it again when it
+        // comes back (design doc §7.4).
+        if (this._panelCards.size > 0) {
+          this._controller?.outputChannel?.appendLine(
+            `[WingmanViewProvider] the panel closed; ${this._panelCards.size} open question card(s) stay open for the phones`,
+          );
+        }
+      } else {
+        // The surface that was going to answer these is gone. Dismiss them so
+        // pi is answered rather than left blocked on a dead webview.
+        this._dismissPanelCards('webview disposed');
+      }
       for (const d of this._viewDisposables) d.dispose();
       this._viewDisposables = [];
     });
@@ -382,7 +386,34 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * behaves exactly as it did before the feature existed.
    */
   public setPhoneChannel(channel: PhoneChannel | undefined): void {
+    const stopping = this._phone !== undefined && channel === undefined;
     this._phone = channel;
+    // Remote Control stopped while the panel was closed: the questions the
+    // panel showed were kept open for the phones, and nothing shows them any
+    // more. They are dismissed — what closing the panel does when Remote
+    // Control is off (§7.4).
+    if (stopping && !this._view) {
+      this._dismissPanelCards('Remote Control stopped while the panel was closed');
+    }
+  }
+
+  /**
+   * The owner of every blocking question — handed over by the bridge.
+   *
+   * The panel's card and the phones' cards are its places, and their
+   * answers go to it (design doc §7.2).
+   */
+  public setDialogBroker(broker: DialogBroker): void {
+    this._broker = broker;
+  }
+
+  /**
+   * Whether Remote Control runs in this window — whether a phone may answer
+   * a question. The bridge asks it of a `confirm`: while a phone may answer,
+   * the question cannot be a modal, which nothing can take back (§7.2).
+   */
+  public isRemoteRunning(): boolean {
+    return this._phone !== undefined;
   }
 
   // ─── The phones' side ───────────────────────────────────────────────────────
@@ -492,7 +523,9 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * see the question — it is the whole point of the feature (§1).
    */
   public catchupDialogs(): HostMessage[] {
-    return [...this._pendingDialogs.values()].map((pending) => pending.message);
+    // Every open question, whatever VS Code shows it in — a permission
+    // prompt in a quick pick too (§7.2).
+    return this._broker?.openCards() ?? [];
   }
 
   // ─── Runtime message validation ───────────────────────────────────────────
@@ -726,11 +759,11 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
           );
           return null;
         }
-        // A dismissal carries no value; anything else must be a bounded string.
-        // Checked before `value` so a message with both cannot smuggle one past
-        // the union's mutual exclusivity.
+        // Exactly one of a dismissal, a Yes / No and a text. Each is checked
+        // for the others' fields first, so a message with two cannot smuggle
+        // one past the union's mutual exclusivity.
         if (msg['cancelled'] === true) {
-          if (msg['value'] !== undefined) {
+          if (msg['value'] !== undefined || msg['confirmed'] !== undefined) {
             this._controller?.outputChannel?.appendLine(
               '[WingmanViewProvider] dropped uiDialogAnswer: cancelled answer must not carry a value',
             );
@@ -738,15 +771,27 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
           }
           return { type: 'uiDialogAnswer', id: msg['id'], cancelled: true };
         }
+        if (msg['confirmed'] !== undefined) {
+          if (typeof msg['confirmed'] !== 'boolean' || msg['value'] !== undefined) {
+            this._controller?.outputChannel?.appendLine(
+              '[WingmanViewProvider] dropped uiDialogAnswer: confirmed must be true or false, and alone',
+            );
+            return null;
+          }
+          return { type: 'uiDialogAnswer', id: msg['id'], confirmed: msg['confirmed'] };
+        }
         if (typeof msg['value'] !== 'string') {
           this._controller?.outputChannel?.appendLine(
             '[WingmanViewProvider] dropped uiDialogAnswer: missing/invalid value field',
           );
           return null;
         }
-        if (msg['value'].length > MAX_DIALOG_ANSWER_CHARS) {
+        // The largest answer any card may send — an editor's text. Every
+        // other kind is held to its own bound by the broker, which knows
+        // which question the answer is for.
+        if (msg['value'].length > MAX_EDITOR_ANSWER_CHARS) {
           this._controller?.outputChannel?.appendLine(
-            `[WingmanViewProvider] dropped uiDialogAnswer: value exceeds ${MAX_DIALOG_ANSWER_CHARS} chars`,
+            `[WingmanViewProvider] dropped uiDialogAnswer: value exceeds ${MAX_EDITOR_ANSWER_CHARS} chars`,
           );
           return null;
         }
@@ -931,10 +976,16 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
     this._pendingUiWidgets.clear();
     this._pendingUiTitle = null;
     this._pendingUiEditorText = null;
-    // A card belongs to the conversation being replaced. Answer pi with a
-    // cancellation and clear it, rather than leaving a question from the old
-    // session live in the new one (design doc §6).
-    this._cancelPendingDialogs('session reset', 'sessionReset');
+    // A question belongs to the conversation being replaced. Every one is
+    // ended — pi is told it was cancelled — and taken back from wherever it
+    // is shown, a dialog in VS Code included, rather than left live in the
+    // new session (design doc §7.4).
+    const ended = this._broker?.endAll('sessionReset') ?? 0;
+    if (ended > 0) {
+      this._controller?.outputChannel?.appendLine(
+        `[WingmanViewProvider] cancelling ${ended} open question(s): session reset`,
+      );
+    }
     // The panel's copy only: the phones were told by the hub's own reset
     // above, and a second one would have them ask for the room twice.
     if (this._webviewReady) {
@@ -1053,137 +1104,156 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   // ─── Question cards (blocking, answer-bearing) ────────────────────────────
 
   /**
-   * Render a blocking dialog as a question card in the chat and resolve with the
-   * user's answer.
+   * Show a blocking question as a card in the chat panel.
    *
-   * Returns `undefined` when the card cannot be shown — no webview, or one that
-   * has not signalled `ready`. The bridge then falls back to a native quick pick
-   * rather than blocking pi (design doc §3, "When the card cannot be shown").
-   * This is the safety net for the whole feature: any unexpected state resolves
-   * to the path that already works.
+   * Returns false when the card cannot be shown — no webview, or one that has
+   * not signalled `ready`. The bridge then shows VS Code's own dialog rather
+   * than blocking pi (docs/design/in-chat-question-cards.md §3, "When the card
+   * cannot be shown"). This is the safety net for the whole feature: any
+   * unexpected state resolves to the path that already works.
    *
    * Unlike the fire-and-forget `postUi*` methods, a card is never buffered for
-   * later replay. Those carry display state where the last value wins; this one
-   * carries a question pi is *blocked* on, so a delayed card would strand the
-   * agent behind a view the user may never open. Buffering only makes sense once
-   * the question is already live — hence the `ready` re-post, not a queue.
+   * a panel that is not there yet. Those carry display state where the last
+   * value wins; this one carries a question pi is *blocked* on, so a delayed
+   * card would strand the agent behind a view the user may never open.
+   * Buffering only makes sense once the question is already live — hence the
+   * `ready` re-post, not a queue.
+   *
+   * The phones' copy is not this method's business: every question is offered
+   * to them by `offerDialogToPhones`, whatever VS Code shows.
    */
-  public postUiDialog(message: UiDialogMessage): Promise<UiDialogAnswerMessage> | undefined {
-    if (!this._view || !this._webviewReady) {
+  public showDialogCard(card: UiDialogMessage): boolean {
+    if (!this._view || !this._webviewReady || !this._broker) {
       this._controller?.outputChannel?.appendLine(
-        `[WingmanViewProvider] postUiDialog(${message.id}): webview not ready — host will fall back`,
+        `[WingmanViewProvider] showDialogCard(${card.id}): webview not ready — host will fall back`,
       );
-      return undefined;
+      return false;
     }
-    // Defend against an id collision: pi ids are uuids, so this means a protocol
-    // fault. Settle the older entry rather than silently replacing (and thus
-    // orphaning) its promise.
-    const existing = this._pendingDialogs.get(message.id);
-    if (existing) {
-      this._controller?.outputChannel?.appendLine(
-        `[WingmanViewProvider] postUiDialog(${message.id}): duplicate id — cancelling the earlier card`,
-      );
-      this._pendingDialogs.delete(message.id);
-      existing.resolve({ type: 'uiDialogAnswer', id: message.id, cancelled: true });
-    }
-
-    return new Promise<UiDialogAnswerMessage>((resolve) => {
-      this._pendingDialogs.set(message.id, { resolve, message });
-      this._postMessage(message);
+    const attached = this._broker.attach(card.id, 'panel', {
+      withdraw: (reason, settled) => this._withdrawPanelCard(card.id, reason, settled),
     });
+    if (!attached) return false;
+    this._panelCards.set(card.id, card);
+    this._postToWebview(card);
+    return true;
   }
 
   /**
-   * Withdraw a pending question card and settle its promise as a dismissal.
+   * Offer a blocking question to the phones — every question, whatever VS
+   * Code shows it in (design doc §7.2).
    *
-   * Both halves matter. The webview needs to stop accepting input and leave a
-   * note that the question is gone; the awaiting caller needs its promise
-   * settled, or the `await` in `UiProtocolBridge._askViaCard` never completes and
-   * its frame is retained for the life of the session.
-   *
-   * Settling is safe on the timeout path because the bridge marks the request
-   * expired *before* calling here, and `_sendResponse` drops a response for an
-   * expired id. That suppression is time-limited (the marker is cleaned up ~10s
-   * later), which is the reason to settle promptly rather than leave the promise
-   * dangling for a late resolve that would slip past the marker and send pi a
-   * second response.
+   * The card goes to the phones that are connected now; a phone that
+   * connects later is given it by its catch-up (`catchupDialogs`). The
+   * phones' place is registered whether Remote Control runs or not: it is
+   * what takes the card back from a phone that was given it after Remote
+   * Control started.
    */
-  public cancelPendingDialog(id: string, reason: 'timeout' | 'sessionReset' | 'agentStopped'): void {
-    const pending = this._pendingDialogs.get(id);
-    if (!pending) return;
-    this._pendingDialogs.delete(id);
-    // The phones are told whether the panel is open or not: a phone that
-    // shows the card must not go on offering a question that is gone (§7.3).
-    this._postStatus({ type: 'uiDialogCancel', id, reason });
-    pending.resolve({ type: 'uiDialogAnswer', id, cancelled: true });
+  public offerDialogToPhones(card: UiDialogMessage): void {
+    if (!this._broker) return;
+    const attached = this._broker.attach(card.id, 'phones', {
+      withdraw: (reason, settled) => this._withdrawPhoneCards(card.id, reason, settled),
+    });
+    if (attached) this._phone?.post(card);
   }
 
   /**
-   * Settle every open card as a dismissal. Called when the surface that would
-   * answer them goes away (webview disposed) or the conversation they belong to
-   * is replaced (session reset), so pi is answered instead of left blocked.
+   * Take a question back from the panel.
+   *
+   * Nothing is said to a panel that answered the question itself — its card
+   * already shows the answer — nor for a replaced session: the panel is told
+   * that the whole session was replaced.
    */
-  private _cancelPendingDialogs(why: string, reason: 'sessionReset' | 'answeredElsewhere'): void {
-    if (this._pendingDialogs.size === 0) return;
+  private _withdrawPanelCard(id: string, reason: DialogWithdrawReason, settled?: DialogSettlement): void {
+    this._panelCards.delete(id);
+    if (reason === 'sessionReset' || settled?.by.place === 'panel') return;
+    if (!this._webviewReady) return;
+    this._postToWebview(cancelNote(id, reason, settled));
+  }
+
+  /**
+   * Take a question back from the phones.
+   *
+   * The phone that answered it is left alone — its card already shows the
+   * answer; every other phone is told. A replaced session needs no word of
+   * its own: the phones are told that the whole session was replaced.
+   */
+  private _withdrawPhoneCards(id: string, reason: DialogWithdrawReason, settled?: DialogSettlement): void {
+    if (reason === 'sessionReset') return;
+    const answeredBy = settled?.by.place === 'phone' ? settled.by.deviceId : undefined;
+    this._phone?.withdrawDialog(id, answeredBy, reason, settled?.answer);
+  }
+
+  /**
+   * Dismiss the questions the panel shows — the surface that would answer
+   * them is gone, and nothing else shows them. A dismissal is an answer
+   * (§7.4): pi is told the question was cancelled.
+   */
+  private _dismissPanelCards(why: string): void {
+    if (!this._broker || this._panelCards.size === 0) return;
     this._controller?.outputChannel?.appendLine(
-      `[WingmanViewProvider] cancelling ${this._pendingDialogs.size} open question card(s): ${why}`,
+      `[WingmanViewProvider] cancelling ${this._panelCards.size} open question card(s): ${why}`,
     );
-    // Snapshot first: resolving runs bridge continuations that may re-enter.
-    const pending = [...this._pendingDialogs.values()];
-    this._pendingDialogs.clear();
-    for (const { message, resolve } of pending) {
-      // The phones' cards go with the request: pi is answered, and a card
-      // the phone still offered would be an answer to nothing (§7.3). The
-      // panel that went away dismissed the question, and a dismissal is an
-      // answer (§7.4) — until the DialogBroker (stage 5) lets the phone keep
-      // it. A replaced session needs no word of its own: the phones are
-      // told that the whole session was replaced.
-      if (reason !== 'sessionReset') this._phone?.withdrawDialog(message.id, undefined, reason);
-      resolve({ type: 'uiDialogAnswer', id: message.id, cancelled: true });
+    // A snapshot: each settlement takes its card out of the map.
+    for (const id of [...this._panelCards.keys()]) {
+      this._broker.settle(id, { cancelled: true }, { place: 'panel' });
     }
+    this._panelCards.clear();
   }
 
   /**
-   * Route a webview answer to the promise the bridge is awaiting.
+   * An answer from the panel or from a phone.
    *
-   * An answer for an unknown id is dropped: the card was already withdrawn
-   * (timeout / reset) and pi has been answered, so forwarding it would risk a
-   * double response. Deleting before resolving makes a duplicate answer for the
-   * same id a no-op.
-   * **The first answer wins** (§7.2): the request is settled here, and every
-   * other surface is withdrawn — the card in this panel, or the cards on the
-   * phones, depending on who answered.
+   * **The first answer wins** (§7.2): the broker settles the question, and
+   * every other surface is taken back. An answer that came second is told so
+   * — on the surface that sent it, which took its card for answered — with
+   * the answer that counts. An answer for a question nobody is waiting on any
+   * more (withdrawn, timed out, reset) is dropped: forwarding it would risk a
+   * second response to pi.
    */
   private _handleUiDialogAnswer(
     answer: UiDialogAnswerMessage,
     source: 'webview' | 'phone',
     deviceId?: string,
   ): void {
-    const pending = this._pendingDialogs.get(answer.id);
-    if (!pending) {
+    if (!this._broker) {
       this._controller?.outputChannel?.appendLine(
-        `[WingmanViewProvider] uiDialogAnswer(${answer.id}): no open card — dropped`,
+        `[WingmanViewProvider] uiDialogAnswer(${answer.id}): no question is open — dropped`,
       );
       return;
     }
-    this._pendingDialogs.delete(answer.id);
-    if (source === 'phone') {
-      // The card in this panel is withdrawn: the question has been answered
-      // on the phone, and the panel must not offer it again.
-      if (this._webviewReady) {
-        this._view?.webview.postMessage({
-          type: 'uiDialogCancel',
-          id: answer.id,
-          reason: 'answeredElsewhere',
-        });
+    const by = source === 'phone' && deviceId !== undefined
+      ? { place: 'phone' as const, deviceId }
+      : { place: 'panel' as const };
+    const result = this._broker.settle(answer.id, answerValueOf(answer), by);
+    switch (result.status) {
+      case 'settled':
+        return;
+      case 'late': {
+        // The same surface answering twice is not a race it lost: its card
+        // already shows the answer that counts.
+        const winner = result.winner.by;
+        const sameSurface = winner.place === by.place
+          && (winner.place !== 'phone' || (by.place === 'phone' && winner.deviceId === by.deviceId));
+        this._controller?.outputChannel?.appendLine(
+          `[WingmanViewProvider] uiDialogAnswer(${answer.id}): the question was already answered — dropped`,
+        );
+        if (sameSurface) return;
+        const note = cancelNote(answer.id, 'alreadyAnswered', result.winner);
+        if (by.place === 'phone') this._phone?.postTo(by.deviceId, note);
+        else if (this._webviewReady) this._postToWebview(note);
+        return;
       }
-      // The other phones' cards are withdrawn as well.
-      this._phone?.withdrawDialog(answer.id, deviceId);
-    } else {
-      // The panel answered: the phones' cards are withdrawn.
-      this._phone?.withdrawDialog(answer.id);
+      case 'unknown':
+        this._controller?.outputChannel?.appendLine(
+          `[WingmanViewProvider] uiDialogAnswer(${answer.id}): no open question — dropped`,
+        );
+        return;
+      case 'refused':
+        this._controller?.outputChannel?.appendLine(
+          `[WingmanViewProvider] uiDialogAnswer(${answer.id}) refused: ${result.why}`,
+        );
+        return;
     }
-    pending.resolve(answer);
   }
 
   /** Push the active model's capabilities to the webview (and cache for replay on ready). */
@@ -1734,4 +1804,23 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
 </body>
 </html>`;
   }
+}
+
+/** An answer without its message type and id — what the broker settles with. */
+function answerValueOf(answer: UiDialogAnswerMessage): UiDialogAnswerValue {
+  if (answer.cancelled === true) return { cancelled: true };
+  if (typeof answer.confirmed === 'boolean') return { confirmed: answer.confirmed };
+  return { value: answer.value ?? '' };
+}
+
+/**
+ * The withdrawal of a card, with the answer that counts when another surface
+ * answered — the card shows what it was.
+ */
+function cancelNote(
+  id: string,
+  reason: UiDialogCancelMessage['reason'],
+  settled?: DialogSettlement,
+): UiDialogCancelMessage {
+  return { type: 'uiDialogCancel', id, reason, ...(settled ? { answer: settled.answer } : {}) };
 }
