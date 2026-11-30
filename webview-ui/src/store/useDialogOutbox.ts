@@ -29,7 +29,9 @@ export function useDialogOutbox(): void {
       vscode.postMessage(
         'cancelled' in answer
           ? { type: 'uiDialogAnswer', id: answer.id, cancelled: true }
-          : { type: 'uiDialogAnswer', id: answer.id, value: answer.value },
+          : 'confirmed' in answer
+            ? { type: 'uiDialogAnswer', id: answer.id, confirmed: answer.confirmed }
+            : { type: 'uiDialogAnswer', id: answer.id, value: answer.value },
       );
     }
     // Clears the whole queue, which is safe because the effect runs after React

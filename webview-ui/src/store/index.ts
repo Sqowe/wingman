@@ -7,8 +7,9 @@
 
 import { create } from 'zustand';
 import type { RpcEvent } from '../../../src/agent/transport';
-import type { PiCommand, ModelState, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogCancelMessage, UiDialogOption, SessionStats, PairingCodeMessage, PairingCodeStatus } from '../../../src/shared/messages';
+import type { PiCommand, ModelState, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogCancelMessage, UiDialogAnswerValue, UiDialogOption, SessionStats, PairingCodeMessage, PairingCodeStatus } from '../../../src/shared/messages';
 import { buildMultiSelectReply } from '../../../src/shared/dialog-options';
+import { MAX_DIALOG_ANSWER_CHARS, MAX_EDITOR_ANSWER_CHARS } from '../../../src/shared/limits';
 import { REMOTE_TRANSCRIPT_CUT_ROLE } from '../../../src/shared/remote-allow-list';
 
 // ─── Domain types ─────────────────────────────────────────────────────────────
@@ -93,11 +94,22 @@ export interface QuestionCardItem {
   instructions?: string;
   /** `multiSelect` only: the card offers a field for the user's own text. */
   allowsCustomText?: boolean;
+  /** `text` only: the sender's hint for the field — a plain `input`'s placeholder. */
+  placeholder?: string;
+  /**
+   * The question is exact text, not markdown — a question VS Code shows in
+   * its own dialog, such as a permission prompt with the command it asks
+   * about (design doc §15.16).
+   */
+  plainText?: boolean;
+  /** When pi stops waiting for the answer, in epoch milliseconds. */
+  expiresAt?: number;
   /**
    * `open`      — awaiting the user; the only state that accepts input.
    * `answered`  — the user chose; `answer` holds what was sent.
    * `dismissed` — the user declined, cancelling the sender's questionnaire.
-   * `withdrawn` — the host took it back (timeout / reset / agent stopped).
+   * `withdrawn` — the host took it back (timeout / reset / agent stopped, or
+   *               another surface answered it — first, or before this one).
    */
   status: 'open' | 'answered' | 'dismissed' | 'withdrawn';
   /** Why the host withdrew the card. Only set when `status` is `'withdrawn'`. */
@@ -110,11 +122,21 @@ export interface QuestionCardItem {
   /**
    * What was sent back, kept for the transcript record. For `select` this is the
    * chosen option's `raw`; for `multiSelect`, the comma-separated indices; for
-   * `text`, the answer the user typed.
+   * `text` and `editor`, the text the user wrote.
    */
   answer?: string;
+  /** `confirm` only: the Yes (true) or No (false) that was sent back. */
+  confirmed?: boolean;
   /**
-   * The text typed so far — the answer on a `text` card, or the own-text field
+   * The answer that counts, given on another surface — VS Code or a phone.
+   * Set on a card withdrawn as `answeredElsewhere` or `alreadyAnswered`, so
+   * that the record shows what the question was answered with (design doc
+   * §7.2). A long text arrives cut.
+   */
+  outcome?: UiDialogAnswerValue;
+  /**
+   * The text typed so far — the answer on a `text` card, the text of an
+   * `editor` card (it starts as the sender's prefill), or the own-text field
    * on a `multiSelect` card with `allowsCustomText`.
    *
    * Held in the store rather than in the component: the transcript is
@@ -384,6 +406,7 @@ export interface UiWidget {
  */
 export type UiDialogAnswer =
   | { id: string; value: string }
+  | { id: string; confirmed: boolean }
   | { id: string; cancelled: true };
 
 interface ChatState {
@@ -503,6 +526,8 @@ interface ChatActions {
    * No-op unless the card is open, so a double click cannot answer twice.
    */
   answerQuestionCard: (id: string, value: string) => void;
+  /** Answer a `confirm` card Yes (true) or No (false). No-op unless it is open. */
+  answerQuestionConfirm: (id: string, confirmed: boolean) => void;
   /**
    * Submit a multiSelect card: comma-separated indices, plus the own-text
    * field's draft after `; ` when the card offers one and it is not blank.
@@ -520,20 +545,31 @@ interface ChatActions {
   /** Expand or collapse the reference option list on a `text` card. */
   setQuestionReferenceExpanded: (id: string, expanded: boolean) => void;
   /**
-   * Submit a free-text answer typed on a `text` card.
+   * Submit the text written on a `text` or `editor` card.
    *
    * The text goes to the sender verbatim — it *is* the answer, not a reference
-   * to an option. A blank answer is not sent: the sender behind a "Type
-   * something." row reads an empty reply as "go back to the options" and
-   * re-asks the question, so sending one would silently reopen it.
+   * to an option. A blank answer is not sent on a card the sender drew from an
+   * option list: the sender behind a "Type something." row reads an empty reply
+   * as "go back to the options" and re-asks the question, so sending one would
+   * silently reopen it. A plain `input` (`plainText`) and an `editor` take an
+   * empty text, as VS Code's own input box and editor do. A text longer than
+   * the host would take is not sent either.
    */
   submitQuestionText: (id: string, text: string) => void;
   /** Dismiss a card, cancelling the sender's whole questionnaire. */
   dismissQuestionCard: (id: string) => void;
-  /** Mark a card withdrawn by the host; sends nothing (the host already settled it). */
+  /**
+   * Mark a card withdrawn by the host; sends nothing (the host already settled
+   * it). `answer` is the answer that counts, when another surface gave it.
+   *
+   * Only an open card is withdrawn — except for `alreadyAnswered`, which is
+   * the reply to this surface's own answer: the card took itself for answered,
+   * and was not.
+   */
   withdrawQuestionCard: (
     id: string,
     reason: UiDialogCancelMessage['reason'],
+    answer?: UiDialogAnswerValue,
   ) => void;
   /** Expand or collapse an answered card's full option list. */
   setQuestionCardExpanded: (id: string, expanded: boolean) => void;
@@ -892,6 +928,25 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
 
 // ─── Store ────────────────────────────────────────────────────────────────────
 
+/**
+ * Whether a written answer may be empty.
+ *
+ * A plain `input` and an `editor` take an empty text, as VS Code's own input
+ * box and editor do. A `text` card drawn from an option list does not: its
+ * sender reads an empty reply as "go back to the options".
+ */
+export function acceptsEmptyText(card: Pick<QuestionCardItem, 'kind' | 'plainText'>): boolean {
+  return card.kind === 'editor' || card.plainText === true;
+}
+
+/**
+ * The longest written answer the host takes for a card — an editor's text is
+ * the text it was given, edited, and may be far longer than any other answer.
+ */
+export function answerLimitOf(card: Pick<QuestionCardItem, 'kind'>): number {
+  return card.kind === 'editor' ? MAX_EDITOR_ANSWER_CHARS : MAX_DIALOG_ANSWER_CHARS;
+}
+
 export const useChatStore = create<ChatState & ChatActions>()((set) => ({
   items: [],
   transcriptEpoch: 0,
@@ -1000,6 +1055,11 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
         options: [...dialog.options],
         ...(dialog.instructions !== undefined ? { instructions: dialog.instructions } : {}),
         ...(dialog.allowsCustomText ? { allowsCustomText: true } : {}),
+        ...(dialog.placeholder !== undefined ? { placeholder: dialog.placeholder } : {}),
+        ...(dialog.plainText ? { plainText: true } : {}),
+        ...(dialog.expiresAt !== undefined ? { expiresAt: dialog.expiresAt } : {}),
+        // An editor's field starts with the text it was given.
+        ...(dialog.kind === 'editor' ? { draft: dialog.prefill ?? '' } : {}),
         status: 'open',
         selected: [],
         expanded: false,
@@ -1015,7 +1075,7 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
         // Only a card this surface settled itself: one the host withdrew is
         // closed for good.
         if (item.status !== 'answered' && item.status !== 'dismissed') return item;
-        const { answer: _answer, ...rest } = item;
+        const { answer: _answer, confirmed: _confirmed, ...rest } = item;
         return { ...rest, status: 'open', notSent: true };
       }),
     })),
@@ -1055,6 +1115,23 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       };
     }),
 
+  answerQuestionConfirm: (id: string, confirmed: boolean) =>
+    set((state) => {
+      const card = state.items.find(
+        (i): i is QuestionCardItem => i.itemKind === 'question' && i.id === id,
+      );
+      // pi takes exactly one response, so a second answer must never be queued.
+      if (!card || card.status !== 'open' || card.kind !== 'confirm') return {};
+      return {
+        items: state.items.map((item) =>
+          item.itemKind === 'question' && item.id === id
+            ? { ...item, status: 'answered' as const, confirmed }
+            : item,
+        ),
+        pendingDialogAnswers: [...state.pendingDialogAnswers, { id, confirmed }],
+      };
+    }),
+
   submitQuestionSelection: (id: string) =>
     set((state) => {
       const card = state.items.find(
@@ -1082,7 +1159,10 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       items: state.items.map((item) => {
         if (item.itemKind !== 'question' || item.id !== id) return item;
         if (item.status !== 'open') return item;
-        const hasField = item.kind === 'text' || (item.kind === 'multiSelect' && item.allowsCustomText === true);
+        const hasField =
+          item.kind === 'text' ||
+          item.kind === 'editor' ||
+          (item.kind === 'multiSelect' && item.allowsCustomText === true);
         if (!hasField) return item;
         return { ...item, draft: text };
       }),
@@ -1102,9 +1182,13 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       const card = state.items.find(
         (i): i is QuestionCardItem => i.itemKind === 'question' && i.id === id,
       );
-      if (!card || card.status !== 'open' || card.kind !== 'text') return {};
-      // Whitespace is not an answer (see the action's doc comment).
-      if (text.trim().length === 0) return {};
+      if (!card || card.status !== 'open') return {};
+      if (card.kind !== 'text' && card.kind !== 'editor') return {};
+      // Whitespace is not an answer to a card drawn from an option list (see
+      // the action's doc comment); a plain input and an editor take it.
+      if (!acceptsEmptyText(card) && text.trim().length === 0) return {};
+      // The host would refuse it, and the card would stay answered here.
+      if (text.length > answerLimitOf(card)) return {};
       return {
         items: state.items.map((item) =>
           item.itemKind === 'question' && item.id === id
@@ -1134,14 +1218,24 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
   withdrawQuestionCard: (
     id: string,
     reason: UiDialogCancelMessage['reason'],
+    answer?: UiDialogAnswerValue,
   ) =>
     set((state) => ({
       // No answer is queued: the host settled the request before telling us, so
       // replying would risk a second response reaching pi.
       items: state.items.map((item) => {
         if (item.itemKind !== 'question' || item.id !== id) return item;
-        if (item.status !== 'open') return item; // already settled; leave the record
-        return { ...item, status: 'withdrawn' as const, withdrawnReason: reason };
+        // A card this surface answered stays its record — unless the host says
+        // the answer came second: then what counts is the other surface's.
+        const lost = reason === 'alreadyAnswered' && (item.status === 'answered' || item.status === 'dismissed');
+        if (item.status !== 'open' && !lost) return item;
+        const { answer: _answer, confirmed: _confirmed, notSent: _notSent, ...rest } = item;
+        return {
+          ...rest,
+          status: 'withdrawn' as const,
+          withdrawnReason: reason,
+          ...(answer ? { outcome: answer } : {}),
+        };
       }),
     })),
 

@@ -114,6 +114,18 @@ describe('question-card outbox delivery', () => {
     });
   });
 
+  it('posts a Yes or No as confirmed, with no value', () => {
+    render(<OutboxHarness />);
+
+    act(() => {
+      useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'c', kind: 'confirm', question: 'Sure?', options: [] });
+      useChatStore.getState().answerQuestionConfirm('c', false);
+    });
+
+    // The host validator rejects a confirmed answer that also carries a value.
+    expect(postMessage).toHaveBeenCalledWith({ type: 'uiDialogAnswer', id: 'c', confirmed: false });
+  });
+
   it('posts exactly once when a card is answered twice', () => {
     render(<OutboxHarness />);
 

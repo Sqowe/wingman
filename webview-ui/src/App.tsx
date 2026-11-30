@@ -250,8 +250,9 @@ export default function App() {
 
         case 'uiDialogCancel':
           // The host has already answered pi; the card only needs to stop
-          // accepting input and leave a note.
-          withdrawQuestionCard(msg.id, msg.reason);
+          // accepting input and leave a note — with the answer that counts,
+          // when another surface gave it.
+          withdrawQuestionCard(msg.id, msg.reason, msg.answer);
           break;
 
         case 'pairingCode':

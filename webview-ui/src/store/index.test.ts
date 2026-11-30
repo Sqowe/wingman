@@ -20,6 +20,7 @@ import type {
   UserItem,
 } from './index';
 import type { UiDialogMessage, SessionStats } from '../../../src/shared/messages';
+import { MAX_DIALOG_ANSWER_CHARS } from '../../../src/shared/limits';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -1292,6 +1293,104 @@ describe('question cards', () => {
     // A late withdrawal must not rewrite the record of what the user chose.
     expect(onlyCard()).toMatchObject({ status: 'answered', answer: '1. Keep — Leave it.' });
     expect(onlyCard().withdrawnReason).toBeUndefined();
+  });
+
+  // ── Every question on every surface (remote-control.md §7) ──────────────
+
+  it('keeps what a card needs to draw a question VS Code shows in its own dialog', () => {
+    useChatStore.getState().addQuestionCard({
+      type: 'uiDialog',
+      id: 'p',
+      kind: 'text',
+      question: 'Suggest an alternative approach',
+      options: [],
+      plainText: true,
+      placeholder: 'e.g. "read the file"',
+      expiresAt: 1_000,
+    });
+    expect(onlyCard()).toMatchObject({ plainText: true, placeholder: 'e.g. "read the file"', expiresAt: 1_000 });
+  });
+
+  it('starts an editor card\'s text with the sender\'s prefill', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'e', kind: 'editor', question: 'Edit', options: [], prefill: 'a\nb' });
+    expect(onlyCard().draft).toBe('a\nb');
+    useChatStore.getState().setQuestionDraft('e', 'a\nb\nc');
+    expect(onlyCard().draft).toBe('a\nb\nc');
+  });
+
+  it('answers a confirm card Yes or No, once', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'c', kind: 'confirm', question: 'Sure?', options: [] });
+    useChatStore.getState().answerQuestionConfirm('c', true);
+    useChatStore.getState().answerQuestionConfirm('c', false);
+    expect(answers()).toEqual([{ id: 'c', confirmed: true }]);
+    expect(onlyCard()).toMatchObject({ status: 'answered', confirmed: true });
+  });
+
+  it('answers only a confirm card Yes or No', () => {
+    useChatStore.getState().addQuestionCard(SELECT_DIALOG);
+    useChatStore.getState().answerQuestionConfirm('req-1', true);
+    expect(answers()).toEqual([]);
+    expect(onlyCard().status).toBe('open');
+  });
+
+  it('takes an empty text from an editor and a plain input, never from a card drawn from options', () => {
+    const empty = (dialog: UiDialogMessage) => {
+      useChatStore.setState({ items: [], pendingDialogAnswers: [] });
+      useChatStore.getState().addQuestionCard(dialog);
+      useChatStore.getState().submitQuestionText(dialog.id, '');
+      return answers();
+    };
+    expect(empty({ type: 'uiDialog', id: 'e', kind: 'editor', question: 'Edit', options: [], prefill: '' })).toEqual([{ id: 'e', value: '' }]);
+    expect(empty({ type: 'uiDialog', id: 'p', kind: 'text', question: 'Why?', options: [], plainText: true })).toEqual([{ id: 'p', value: '' }]);
+    expect(empty({ type: 'uiDialog', id: 't', kind: 'text', question: 'How?', options: SELECT_DIALOG.options })).toEqual([]);
+  });
+
+  it('does not send a written answer the host would refuse', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'p', kind: 'text', question: 'Why?', options: [], plainText: true });
+    useChatStore.getState().submitQuestionText('p', 'x'.repeat(MAX_DIALOG_ANSWER_CHARS + 1));
+    expect(answers()).toEqual([]);
+    expect(onlyCard().status).toBe('open');
+
+    useChatStore.setState({ items: [], pendingDialogAnswers: [] });
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'e', kind: 'editor', question: 'Edit', options: [], prefill: '' });
+    useChatStore.getState().submitQuestionText('e', 'x'.repeat(MAX_DIALOG_ANSWER_CHARS + 1));
+    expect(answers()).toHaveLength(1);
+  });
+
+  it('records the answer that counts when another surface answered', () => {
+    useChatStore.getState().addQuestionCard(SELECT_DIALOG);
+    useChatStore.getState().withdrawQuestionCard('req-1', 'answeredElsewhere', { value: '2. Rewrite — Replace it.' });
+    expect(onlyCard()).toMatchObject({
+      status: 'withdrawn',
+      withdrawnReason: 'answeredElsewhere',
+      outcome: { value: '2. Rewrite — Replace it.' },
+    });
+    expect(answers()).toEqual([]);
+  });
+
+  it('turns an answer that came second into a record of the one that counts', () => {
+    useChatStore.getState().addQuestionCard(SELECT_DIALOG);
+    useChatStore.getState().answerQuestionCard('req-1', '1. Keep — Leave it.');
+    useChatStore.getState().withdrawQuestionCard('req-1', 'alreadyAnswered', { value: '2. Rewrite — Replace it.' });
+    const card = onlyCard();
+    expect(card).toMatchObject({ status: 'withdrawn', withdrawnReason: 'alreadyAnswered', outcome: { value: '2. Rewrite — Replace it.' } });
+    // The losing answer is not the record any more.
+    expect(card.answer).toBeUndefined();
+  });
+
+  it('turns a dismissal that came second into the record of the answer that counts', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'c', kind: 'confirm', question: 'Sure?', options: [] });
+    useChatStore.getState().dismissQuestionCard('c');
+    useChatStore.getState().withdrawQuestionCard('c', 'alreadyAnswered', { confirmed: true });
+    expect(onlyCard()).toMatchObject({ status: 'withdrawn', outcome: { confirmed: true } });
+  });
+
+  it('opens a confirm card again without its answer when the phone could not send it', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'c', kind: 'confirm', question: 'Sure?', options: [] });
+    useChatStore.getState().answerQuestionConfirm('c', false);
+    useChatStore.getState().reopenQuestionCard('c');
+    expect(onlyCard().status).toBe('open');
+    expect(onlyCard().confirmed).toBeUndefined();
   });
 
   // ── Presentation ──────────────────────────────────────────────────────────
