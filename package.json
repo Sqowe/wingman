@@ -432,6 +432,7 @@
     "@types/node": "^24",
     "@types/qrcode": "^1.5.6",
     "@types/vscode": "1.82.0",
+    "@types/web-push": "3.6.4",
     "@types/ws": "^8.18.2",
     "@vscode/test-cli": "^0.0.11",
     "@vscode/test-electron": "^3.0.0",
@@ -442,6 +443,7 @@
     "qrcode": "^1.5.4",
     "typescript": "5.5.3",
     "vitest": "^4.1.11",
+    "web-push": "3.6.7",
     "ws": "^8.23.0"
   }
 }
