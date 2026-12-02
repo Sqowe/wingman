@@ -42,6 +42,15 @@
  * every read. Revoking a phone deletes its subscription too (the caller does
  * that, with the device).
  *
+ * ## Forget finds every subscription
+ *
+ * A subscription that outlives its phone — a revocation whose delete of it
+ * failed, say — is not in the device list any more, and VS Code 1.82 cannot
+ * list the secrets it holds. So the store keeps an **index** of the phones
+ * that may hold a subscription (`sqoweWingman.remote.push.index`): a phone
+ * is added before its subscription is written, and taken out only once its
+ * subscription is gone. Forget deletes everything the index names.
+ *
  * The module does not import `vscode`, so it can be tested without the
  * extension-host runtime.
  */
@@ -57,6 +66,12 @@ export const PUSH_VAPID_SECRET_KEY = 'sqoweWingman.remote.push.vapid';
 /** The prefix every phone's subscription is kept under. */
 const PUSH_SUBSCRIPTION_PREFIX = 'sqoweWingman.remote.push.sub.';
 
+/** The phones that may hold a subscription — so that Forget finds them all. */
+export const PUSH_INDEX_SECRET_KEY = 'sqoweWingman.remote.push.index';
+
+/** The most phones the index names — the relay's limit on devices, and more. */
+const MAX_INDEX_IDS = 256;
+
 /** Where one phone's subscription is kept. */
 export function pushSubscriptionSecretKey(deviceId: string): string {
   return `${PUSH_SUBSCRIPTION_PREFIX}${deviceId}`;
@@ -64,7 +79,11 @@ export function pushSubscriptionSecretKey(deviceId: string): string {
 
 /** Whether a secret key belongs to push — a change another window made. */
 export function isPushSecret(key: string): boolean {
-  return key === PUSH_VAPID_SECRET_KEY || key.startsWith(PUSH_SUBSCRIPTION_PREFIX);
+  return (
+    key === PUSH_VAPID_SECRET_KEY ||
+    key === PUSH_INDEX_SECRET_KEY ||
+    key.startsWith(PUSH_SUBSCRIPTION_PREFIX)
+  );
 }
 
 /** The machine's VAPID key pair, base64url, unpadded — `web-push`'s form. */
@@ -90,6 +109,14 @@ export class PushStoreError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'PushStoreError';
+  }
+}
+
+/** The index was read, and is not an index — not a failure of the storage. */
+class PushIndexCorrupt extends PushStoreError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PushIndexCorrupt';
   }
 }
 
@@ -248,13 +275,15 @@ export class PushStore {
         updatedAt: this._now(),
       };
       const key = pushSubscriptionSecretKey(deviceId);
+      // Named in the index **before** it is written: a subscription the index
+      // does not name is one Forget might not find.
+      await this._indexAdd(deviceId);
       this._fence();
       await this._secrets.store(key, JSON.stringify(stored));
       // Checked again after the write: a revocation that came in between
       // deleted the device's key — and must take what was just written too.
       if (!(await this._isPaired(deviceId))) {
-        this._fence();
-        await this._secrets.delete(key);
+        await this._deleteNow(deviceId);
         return false;
       }
       return true;
@@ -281,8 +310,7 @@ export class PushStore {
       if (again === undefined || again === '') return undefined;
       const now = await this._validated(again, deviceId, await this._readVapid());
       if (now) return now;
-      this._fence();
-      await this._secrets.delete(key);
+      await this._deleteNow(deviceId);
       return undefined;
     });
   }
@@ -313,14 +341,100 @@ export class PushStore {
         const stored = readStored(text, deviceId);
         if (stored && stored.subscription.endpoint !== endpoint) return;
       }
-      this._fence();
-      await this._secrets.delete(key);
+      await this._deleteNow(deviceId);
     });
   }
 
   /**
+   * Delete a phone's subscription **only if it is still the record that was
+   * read** — the push service said it is gone after a send to it.
+   *
+   * The endpoint alone is not enough: a phone that subscribed again while the
+   * send was on its way may have the same endpoint with new keys, and that
+   * subscription is a good one. The record is compared whole — endpoint,
+   * keys, the key pair it was made for and when it was kept — inside the
+   * lock, immediately before the delete.
+   */
+  public async deleteIfUnchanged(sent: StoredPushSubscription): Promise<boolean> {
+    return this._locked(async () => {
+      const text = await this._secrets.get(pushSubscriptionSecretKey(sent.deviceId));
+      if (text === undefined || text === '') return false;
+      const stored = readStored(text, sent.deviceId);
+      if (!stored || !sameRecord(stored, sent)) return false;
+      await this._deleteNow(sent.deviceId);
+      return true;
+    });
+  }
+
+  /**
+   * Whether push keeps anything at all: the key pair, or a phone the index
+   * names. A storage that cannot be read may hold something, so it counts.
+   */
+  public async hasAnything(): Promise<boolean> {
+    try {
+      if ((await this._secrets.get(PUSH_VAPID_SECRET_KEY)) !== undefined) return true;
+      return (await this._readIndex()).length > 0;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Delete a phone's subscription, and only then take it out of the index:
+   * a delete that fails leaves the phone named, for Forget to find.
+   */
+  private async _deleteNow(deviceId: string): Promise<void> {
+    this._fence();
+    await this._secrets.delete(pushSubscriptionSecretKey(deviceId));
+    await this._indexRemove(deviceId);
+  }
+
+  /**
+   * The phones the index names. Throws when the storage cannot be read; an
+   * index that **is** read but is not a list is {@link PushIndexCorrupt}.
+   */
+  private async _readIndex(): Promise<string[]> {
+    let text: string | undefined;
+    try {
+      text = await this._secrets.get(PUSH_INDEX_SECRET_KEY);
+    } catch (err) {
+      throw new PushStoreError(`the push index could not be read: ${String(err)}`);
+    }
+    if (text === undefined || text === '') return [];
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new PushIndexCorrupt('the push index is not JSON');
+    }
+    if (!Array.isArray(parsed)) throw new PushIndexCorrupt('the push index is not a list');
+    return parsed.filter(
+      (id): id is string => typeof id === 'string' && id !== '' && id.length <= 128,
+    );
+  }
+
+  private async _indexAdd(deviceId: string): Promise<void> {
+    const ids = await this._readIndex();
+    if (ids.includes(deviceId)) return;
+    if (ids.length >= MAX_INDEX_IDS) throw new PushStoreError('the push index is full');
+    this._fence();
+    await this._secrets.store(PUSH_INDEX_SECRET_KEY, JSON.stringify([...ids, deviceId]));
+  }
+
+  private async _indexRemove(deviceId: string): Promise<void> {
+    const ids = await this._readIndex();
+    if (!ids.includes(deviceId)) return;
+    this._fence();
+    await this._secrets.store(
+      PUSH_INDEX_SECRET_KEY,
+      JSON.stringify(ids.filter((id) => id !== deviceId)),
+    );
+  }
+
+  /**
    * Forget everything push keeps: the key pair, and the subscriptions of the
-   * phones named — and every other one the storage can list.
+   * phones named, of every phone the index names — and every other one the
+   * storage can list.
    *
    * What **Forget paired devices** does, with the device keys (design doc
    * §6.1). In the same queue and under the same lock as the making of the
@@ -329,15 +443,38 @@ export class PushStore {
    *
    * Every delete is tried, whatever happened to the one before it: one
    * secret that cannot be deleted must not keep the others. A failure is
-   * reported once all of them have been tried.
+   * reported once all of them have been tried — and the index is deleted only
+   * when nothing failed, so that the next Forget finds what this one left.
    */
   public async clear(deviceIds: readonly string[]): Promise<void> {
     this.invalidate();
     await this._locked(async () => {
+      const failed: string[] = [];
       try {
         const keys = new Set(deviceIds.map(pushSubscriptionSecretKey));
+        try {
+          for (const id of await this._readIndex()) keys.add(pushSubscriptionSecretKey(id));
+        } catch (err) {
+          if (err instanceof PushIndexCorrupt) {
+            // Read, and not a list: what it named cannot be known, now or on
+            // the next attempt. Keeping it would make Forget fail for ever.
+            // The subscriptions the storage can list are deleted below; the
+            // index goes once they are, and the log says what may be left.
+            this._log?.(
+              `[remote] ${err.message} — it is deleted; a subscription only it named ` +
+                'may be left in the secret storage, unread and never sent to',
+            );
+          } else {
+            // The storage could not be read: the next attempt may, so the
+            // index is kept for it.
+            failed.push(String(err));
+          }
+        }
         if (typeof this._secrets.keys === 'function') {
           try {
+            // Subscriptions only — the prefix leaves the key pair and the
+            // index out: the index is deleted last, and only when every other
+            // delete went through.
             for (const key of await this._secrets.keys()) {
               if (key.startsWith(PUSH_SUBSCRIPTION_PREFIX)) keys.add(key);
             }
@@ -346,11 +483,18 @@ export class PushStore {
           }
         }
         keys.add(PUSH_VAPID_SECRET_KEY);
-        const failed: string[] = [];
         for (const key of keys) {
           try {
             this._fence();
             await this._secrets.delete(key);
+          } catch (err) {
+            failed.push(String(err));
+          }
+        }
+        if (failed.length === 0) {
+          try {
+            this._fence();
+            await this._secrets.delete(PUSH_INDEX_SECRET_KEY);
           } catch (err) {
             failed.push(String(err));
           }
@@ -422,6 +566,18 @@ export function isVapidKeys(value: unknown): value is VapidKeys {
 function isUnpaddedBase64Url(value: unknown, bytes: number): boolean {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) return false;
   return Buffer.from(value, 'base64url').length === bytes;
+}
+
+/** Whether two stored subscriptions are the same record. */
+function sameRecord(a: StoredPushSubscription, b: StoredPushSubscription): boolean {
+  return (
+    a.deviceId === b.deviceId &&
+    a.updatedAt === b.updatedAt &&
+    a.vapidPublicKey === b.vapidPublicKey &&
+    a.subscription.endpoint === b.subscription.endpoint &&
+    a.subscription.keys.p256dh === b.subscription.keys.p256dh &&
+    a.subscription.keys.auth === b.subscription.keys.auth
+  );
 }
 
 /** Read a stored subscription; undefined when it is not one. */

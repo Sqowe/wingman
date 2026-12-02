@@ -2400,3 +2400,53 @@ describe('WingmanViewProvider — the echo of a prompt', () => {
     expect(panelEvents(postMessage)).toEqual(['agent_end:', 'message_start:user']);
   });
 });
+
+// ─── Push (stage 6) ───────────────────────────────────────────────────────────
+
+describe('WingmanViewProvider — the moments of a push notification', () => {
+  it('hears every question the broker opens, with its deadline', () => {
+    const { provider } = resolveProvider();
+    const broker = new DialogBroker();
+    provider.setDialogBroker(broker);
+    const moments: unknown[] = [];
+    const listening = provider.onPushMoment((moment) => moments.push(moment));
+
+    void broker.open({ ...QUESTION, id: 'q1' });
+    void broker.open({ ...QUESTION, id: 'q2', expiresAt: 42 });
+    listening.dispose();
+    void broker.open({ ...QUESTION, id: 'q3' });
+
+    expect(moments).toEqual([{ kind: 'question' }, { kind: 'question', expiresAt: 42 }]);
+  });
+
+  it('does not hear the questions of a broker it was given before', () => {
+    const { provider } = resolveProvider();
+    const old = new DialogBroker();
+    provider.setDialogBroker(old);
+    provider.setDialogBroker(new DialogBroker());
+    const moments: unknown[] = [];
+    provider.onPushMoment((moment) => moments.push(moment));
+    void old.open({ ...QUESTION, id: 'q1' });
+    expect(moments).toEqual([]);
+  });
+
+  it('hears a run that pi has finished for good', () => {
+    const { provider } = resolveProvider();
+    const moments: unknown[] = [];
+    provider.onPushMoment((moment) => moments.push(moment));
+    provider.postAgentEvent({ type: 'agent_end' } as never);
+    provider.postAgentEvent({ type: 'agent_settled' } as never);
+    expect(moments).toEqual([{ kind: 'finished' }]);
+  });
+
+  it('goes on when a listener throws', () => {
+    const { provider } = resolveProvider();
+    const moments: unknown[] = [];
+    provider.onPushMoment(() => {
+      throw new Error('push broke');
+    });
+    provider.onPushMoment((moment) => moments.push(moment));
+    provider.postAgentEvent({ type: 'agent_settled' } as never);
+    expect(moments).toEqual([{ kind: 'finished' }]);
+  });
+});

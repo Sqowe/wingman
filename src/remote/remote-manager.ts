@@ -27,6 +27,9 @@ import { readRemoteSettings } from './settings-host';
 import { DeviceStore, isDeviceSecret } from './device-store';
 import { PairingManager } from './pairing';
 import { ViewHub, type RemoteHostBridge } from './view-hub';
+import { PushStore, isPushSecret } from './push-store';
+import { PushSender } from './push-sender';
+import { PushNotifier } from './push-notifier';
 import type { RemoteUiProvider } from './device-session';
 import type { PairingCodeMessage } from '../shared/messages';
 import { webcrypto } from 'node:crypto';
@@ -39,6 +42,8 @@ export interface RemoteDeviceInfo {
   pairedAt: number;
   lastSeen?: number;
   connected: boolean;
+  /** Whether the phone gets push notifications — it has a subscription (§9). */
+  push: boolean;
 }
 
 /** Where the relay token is kept. */
@@ -81,6 +86,13 @@ export interface RemoteManagerOptions {
    * lives on. Without it, the first workspace folder is used.
    */
   activeFolder?: () => string | undefined;
+  /**
+   * Whether the VS Code window has the focus — `vscode.window.state.focused`
+   * unless a test says otherwise. A push is not sent while it has (§9).
+   */
+  windowFocused?: () => boolean;
+  /** The push sender — `web-push` unless a test gives its own. */
+  pushSender?: PushSender;
   /** Where the manager's own lines go — the extension's output channel. */
   log?: (line: string) => void;
 }
@@ -207,6 +219,12 @@ export class RemoteManager implements vscode.Disposable {
   private readonly _statusBar = new RemoteStatusBar();
   /** The phones paired with this machine — shared by every window. */
   private readonly _devices: DeviceStore;
+  /** The machine's push key pair and the phones' subscriptions — shared too. */
+  private readonly _push: PushStore;
+  /** The push notifications of the running session. */
+  private _notifier?: PushNotifier;
+  /** How to stop hearing the provider's push moments. */
+  private _pushMoments?: { dispose(): void };
   private _session?: RemoteSession;
   private _pairing?: PairingManager;
   /** The phones' side of the session — created with the session. */
@@ -246,6 +264,11 @@ export class RemoteManager implements vscode.Disposable {
     this._devices = new DeviceStore(options.secrets, options.storageDir, {
       log: (line) => options.log?.(`[remote] ${line}`),
     });
+    // The same directory: every window of the profile makes the key pair
+    // under the same lock, and keeps the subscriptions under it.
+    this._push = new PushStore(options.secrets, options.storageDir, {
+      log: (line) => options.log?.(line),
+    });
     // The device list belongs to the machine, not to a window: a change made
     // in one window has to reach the others. The secret storage is shared by
     // every window of the profile, and its change event is how they hear
@@ -260,6 +283,9 @@ export class RemoteManager implements vscode.Disposable {
       // leave the other windows holding a revoked phone — and announcing it
       // to the relay, which would keep the phone connected.
       const key = (event as { key?: string } | undefined)?.key;
+      // Another window changed the push key pair — Forget, say: the cached
+      // one is not the machine's any more.
+      if (key === undefined || isPushSecret(key)) this._push.invalidate();
       if (key !== undefined && !isDeviceSecret(key)) return;
       if (this._intent?.enabled !== true) {
         // Remote Control is off, and no remote code reads anything while it
@@ -298,6 +324,11 @@ export class RemoteManager implements vscode.Disposable {
   /** The phones paired with this machine. */
   public get devices(): DeviceStore {
     return this._devices;
+  }
+
+  /** The machine's push key pair and the phones' subscriptions. */
+  public get push(): PushStore {
+    return this._push;
   }
 
   /** How many phones the relay has told us are connected. */
@@ -530,6 +561,26 @@ export class RemoteManager implements vscode.Disposable {
     });
     this._session = session;
     this._startedWithUrl = relayUrl;
+    // The push notifications of this session: the room and the relay are
+    // its, and it ends with it (§9).
+    const notifier = new PushNotifier({
+      store: this._push,
+      sender: this._options.pushSender ?? new PushSender({ log: (line) => this._options.log?.(line) }),
+      room: session.roomId,
+      roomName: () => this._roomName(),
+      relayBase: relayUrl,
+      deviceIds: () => (this._devices.unavailable ? [] : this._devices.cachedIds()),
+      windowFocused: () => (this._options.windowFocused ?? (() => vscode.window.state.focused))(),
+      phoneVisible: () => this._hub?.anyPhoneVisible === true,
+      notifyOnFinish: () => this._intent?.notifyOnFinish ?? settings.notifyOnFinish,
+      log: (line) => this._options.log?.(line),
+    });
+    this._notifier = notifier;
+    this._pushMoments =
+      this._options.bridge?.onPushMoment?.((moment) => {
+        if (this._notifier !== notifier) return;
+        void notifier.notify(moment.kind, moment.expiresAt);
+      }) ?? undefined;
     // The phones' side of the session: it lives with the session, because
     // the room belongs to it (§5.4).
     this._hub = new ViewHub({
@@ -547,6 +598,7 @@ export class RemoteManager implements vscode.Disposable {
         setPhoneChannel: () => undefined,
       },
       ...(this._options.ui ? { ui: this._options.ui } : {}),
+      push: notifier,
       log: (line) => this._options.log?.(line),
     });
     // The cap the user set **last**: a change made while this start waited
@@ -733,12 +785,14 @@ export class RemoteManager implements vscode.Disposable {
    */
   public async listDevices(): Promise<RemoteDeviceInfo[]> {
     const devices = await this._devices.list();
-    return devices.map((d) => ({
+    const push = await Promise.all(devices.map((d) => this._push.hasSubscription(d.id)));
+    return devices.map((d, i) => ({
       id: d.id,
       name: d.name,
       pairedAt: d.pairedAt,
       ...(d.lastSeen !== undefined ? { lastSeen: d.lastSeen } : {}),
       connected: this._connected.has(d.id),
+      push: push[i] === true,
     }));
   }
 
@@ -761,6 +815,12 @@ export class RemoteManager implements vscode.Disposable {
       this._suspendForDeviceList(false);
       throw err;
     }
+    // The subscription goes with the phone, whether the list still named it
+    // or not: a revoked phone is not sent to (§9). A failure is logged — the
+    // key is gone, and a subscription without one is never read (push-store).
+    await this._push.deleteSubscription(id).catch((err: unknown) => {
+      this._options.log?.(`[remote] the push subscription of ${id} could not be deleted: ${String(err)}`);
+    });
     if (!removed) return false;
     this._connected.delete(id);
     this._statusBar.update(this.state, undefined, this.connectedCount);
@@ -775,6 +835,7 @@ export class RemoteManager implements vscode.Disposable {
     this._session = undefined;
     this._startedWithUrl = '';
     this._connected.clear();
+    this._endPush();
     // The phones' side goes with the session: the room it belongs to is
     // gone, and a phone's session with it.
     if (this._hub) {
@@ -817,6 +878,14 @@ export class RemoteManager implements vscode.Disposable {
     if (this._hub) this._hub.toolOutputLimit = limit;
   }
 
+  /**
+   * Whether a finished run is a notification. Read at every notice, so a
+   * change applies to the running session at once (§9).
+   */
+  public setNotifyOnFinish(on: boolean): void {
+    if (this._intent) this._intent = { ...this._intent, notifyOnFinish: on };
+  }
+
   public async applySettings(settings: RemoteSettings): Promise<void> {
     const previous = this._intent;
     this._intent = settings;
@@ -840,6 +909,7 @@ export class RemoteManager implements vscode.Disposable {
         this._clearSession();
       }
       this.setToolOutputLimit(settings.toolOutputLimit);
+      this.setNotifyOnFinish(settings.notifyOnFinish);
       if (this._session) return;
       // Remote Control is wanted in this window — either because the user
       // asked for it, or because the auto-start is on. A session that was
@@ -874,6 +944,7 @@ export class RemoteManager implements vscode.Disposable {
     this._session = undefined;
     this._startedWithUrl = '';
     this._connected.clear();
+    this._endPush();
     // The phones' side goes with the session: the room it belongs to is
     // gone, and a phone's session with it.
     if (this._hub) {
@@ -928,8 +999,8 @@ export class RemoteManager implements vscode.Disposable {
     if (!(await this._hasRemoteData())) return;
     const choice = await vscode.window.showInformationMessage(
       'Sqowe Wingman: Remote Control is off. The paired phones are kept, so turning it back on ' +
-        'restores them. "Forget paired devices" removes their keys and the relay token from ' +
-        'this computer.',
+        'restores them. "Forget paired devices" removes their keys, their notifications and the ' +
+        'relay token from this computer.',
       FORGET_PAIRED_DEVICES,
     );
     if (choice !== FORGET_PAIRED_DEVICES) return;
@@ -958,13 +1029,17 @@ export class RemoteManager implements vscode.Disposable {
   }
 
   /**
-   * Whether anything of Remote Control is stored: a paired phone, or the
-   * relay token. A list that cannot be read may hold phones, so it counts.
+   * Whether anything of Remote Control is stored: a paired phone, the relay
+   * token, or anything of push. A list that cannot be read may hold phones,
+   * so it counts.
    */
   private async _hasRemoteData(): Promise<boolean> {
     try {
       if (await this._options.secrets.get(REMOTE_TOKEN_SECRET_KEY)) return true;
-      return (await this._devices.list()).length > 0;
+      if ((await this._devices.list()).length > 0) return true;
+      // Push alone is something to forget too: the key pair, or a
+      // subscription a revocation could not delete.
+      return await this._push.hasAnything();
     } catch {
       return true;
     }
@@ -977,15 +1052,45 @@ export class RemoteManager implements vscode.Disposable {
    * Offered when the master switch goes off — Remote Control is not running
    * then, so nothing is announced: the relay drops every phone anyway once
    * no window of the machine is connected, and the next start announces the
-   * empty list. The push subscriptions and the VAPID keys join this list in
-   * the push stage.
+   * empty list. The push subscriptions and the machine's push key pair go
+   * as well (§9).
    *
-   * Returns how many phones were forgotten.
+   * Returns how many phones were forgotten. Every part is tried, whatever
+   * happened to the one before it; a failure is reported once all of them
+   * have been.
    */
   public async forgetRemoteData(): Promise<number> {
-    const count = await this._devices.clear();
-    await this._options.secrets.delete(REMOTE_TOKEN_SECRET_KEY);
-    this._options.log?.(`[remote] forgot ${count} paired phone(s) and the relay token`);
+    const failures: unknown[] = [];
+    // The ids first: the subscriptions are named by them, and the list is
+    // gone once the devices are cleared. A list that cannot be read is a
+    // failure, not an empty list — push's own index still finds the
+    // subscriptions, but the user is told that Forget did not finish.
+    let ids: string[] = [];
+    try {
+      ids = (await this._devices.list()).map((d) => d.id);
+    } catch (err) {
+      failures.push(err);
+    }
+    let count = 0;
+    try {
+      count = await this._devices.clear();
+    } catch (err) {
+      failures.push(err);
+    }
+    try {
+      await this._push.clear(ids);
+    } catch (err) {
+      failures.push(err);
+    }
+    try {
+      await this._options.secrets.delete(REMOTE_TOKEN_SECRET_KEY);
+    } catch (err) {
+      failures.push(err);
+    }
+    if (failures.length > 0) throw failures[0];
+    this._options.log?.(
+      `[remote] forgot ${count} paired phone(s), their notifications and the relay token`,
+    );
     return count;
   }
 
@@ -1096,6 +1201,14 @@ export class RemoteManager implements vscode.Disposable {
       if (folder) return folder.name;
     }
     return folders[0].name;
+  }
+
+  /** The session's push notifications end with it. */
+  private _endPush(): void {
+    this._pushMoments?.dispose();
+    this._pushMoments = undefined;
+    this._notifier?.dispose();
+    this._notifier = undefined;
   }
 
   /** Write a line into the output channel — for the failures the user cannot see. */

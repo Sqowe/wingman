@@ -17,7 +17,7 @@ import { MAX_PROMPT_BYTES, MAX_EDITOR_ANSWER_CHARS, MAX_CLIPBOARD_BYTES, MAX_PAT
 import { isWithinOrEqualDir, isSameDir } from '../shared/path-guard';
 import type { RpcEvent } from '../agent/transport';
 import type { DiffService } from '../diff/diff-service';
-import type { PhoneChannel } from '../remote/view-hub';
+import type { PhoneChannel, PushMoment } from '../remote/view-hub';
 import type { DialogBroker, DialogSettlement, DialogWithdrawReason } from '../ui-protocol/dialog-broker';
 
 /**
@@ -156,6 +156,10 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * two of its places; their answers go to it, and the first one wins.
    */
   private _broker?: DialogBroker;
+  /** How to stop hearing the broker's questions. */
+  private _brokerOpened?: () => void;
+  /** Who hears the moments a push notification is about (§9). */
+  private readonly _pushListeners = new Set<(moment: PushMoment) => void>();
   /**
    * The open questions this panel shows as a card, keyed by pi's request id.
    *
@@ -404,7 +408,42 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * answers go to it (design doc §7.2).
    */
   public setDialogBroker(broker: DialogBroker): void {
+    this._brokerOpened?.();
     this._broker = broker;
+    // Every question pi asks is a moment for a push notification, whatever
+    // shows it — a permission prompt in a quick pick above all (§9).
+    this._brokerOpened = broker.onOpened((card) =>
+      this._firePushMoment({
+        kind: 'question',
+        ...(card.expiresAt !== undefined ? { expiresAt: card.expiresAt } : {}),
+      }),
+    );
+  }
+
+  /**
+   * Hear the moments a push notification is about: a question was opened,
+   * or a run finished (design doc §9). Remote Control listens while it runs;
+   * whether a notification goes out is its decision.
+   */
+  public onPushMoment(listener: (moment: PushMoment) => void): { dispose(): void } {
+    this._pushListeners.add(listener);
+    return {
+      dispose: () => {
+        this._pushListeners.delete(listener);
+      },
+    };
+  }
+
+  private _firePushMoment(moment: PushMoment): void {
+    for (const listener of [...this._pushListeners]) {
+      try {
+        listener(moment);
+      } catch (err) {
+        this._controller?.outputChannel?.appendLine(
+          `[WingmanViewProvider] a push listener failed: ${String(err)}`,
+        );
+      }
+    }
   }
 
   /**
@@ -1340,6 +1379,11 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    * Forwards the raw event to the webview for rendering.
    */
   public postAgentEvent(event: RpcEvent): void {
+    // A run that pi has finished for good — no retry, no follow-up — is the
+    // moment of a "finished" notification (§9).
+    if ((event as { type?: unknown }).type === 'agent_settled') {
+      this._firePushMoment({ kind: 'finished' });
+    }
     // pi's echo of a surface's own prompt does not go back to that surface.
     const owner = this._echoOwnerOf(event);
 

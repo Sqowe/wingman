@@ -9,7 +9,7 @@
  */
 
 import { webcrypto } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   REMOTE_MAX_BATCH_BYTES,
   REMOTE_MAX_DEFERRED_PER_PHONE,
@@ -1768,5 +1768,100 @@ describe('the ViewHub', () => {
     expect(hostMessages(sessions.get('device-1')!)).toEqual([
       { type: 'uiDialogCancel', id: 'q1', reason: 'answeredElsewhere', answer: { confirmed: true } },
     ]);
+  });
+});
+
+// ─── Push (stage 6) ───────────────────────────────────────────────────────────
+
+describe('ViewHub — push', () => {
+  const STATUS = { t: 'pushStatus' as const, publicKey: 'BKey', subscribed: true };
+
+  function pushHandler() {
+    return {
+      status: vi.fn(async () => STATUS),
+      subscribe: vi.fn(async () => STATUS),
+      unsubscribe: vi.fn(async () => ({ ...STATUS, subscribed: false })),
+    };
+  }
+
+  /** The phone's events, as the real session raises them. */
+  function events(session: FakeSession) {
+    return (session as unknown as { _options: DeviceSessionOptions })._options.events!;
+  }
+
+  it('answers the phone that asked, and no other', async () => {
+    const push = pushHandler();
+    const { hub, sessions, connect } = makeHub({ push });
+    await connect('device-1');
+    await connect('device-2');
+    const one = sessions.get('device-1')!;
+
+    events(one).onPushQuery?.();
+    events(one).onPushSubscribe?.({ endpoint: 'e' }, 'BKey');
+    events(one).onPushUnsubscribe?.('e');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(push.status).toHaveBeenCalledWith('device-1');
+    expect(push.subscribe).toHaveBeenCalledWith('device-1', { endpoint: 'e' }, 'BKey');
+    expect(push.unsubscribe).toHaveBeenCalledWith('device-1', 'e');
+    expect(one.offered.filter((m) => m.t === 'pushStatus')).toHaveLength(3);
+    expect(sessions.get('device-2')!.offered).toEqual([]);
+    hub.dispose();
+  });
+
+  it('says push is unavailable when the window has no push', async () => {
+    const { hub, sessions, connect } = makeHub();
+    await connect('device-1');
+    events(sessions.get('device-1')!).onPushQuery?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sessions.get('device-1')!.offered).toEqual([
+      { t: 'pushStatus', subscribed: false, problem: 'unavailable' },
+    ]);
+    hub.dispose();
+  });
+
+  it('does not answer a phone that was revoked while its answer was made', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const push = { ...pushHandler(), status: vi.fn(async () => (await held, STATUS)) };
+    const { hub, sessions, connect } = makeHub({ push });
+    await connect('device-1');
+    const session = sessions.get('device-1')!;
+    events(session).onPushQuery?.();
+    const revoking = hub.revoke('device-1');
+    release();
+    await revoking;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(session.offered.filter((m) => m.t === 'pushStatus')).toEqual([]);
+    hub.dispose();
+  });
+
+  it('knows whether a phone has the page on screen', async () => {
+    const { hub, sessions, connect } = makeHub();
+    await connect('device-1');
+    await connect('device-2');
+    expect(hub.anyPhoneVisible).toBe(false);
+
+    events(sessions.get('device-1')!).onVisibility?.(true);
+    expect(hub.anyPhoneVisible).toBe(true);
+    events(sessions.get('device-1')!).onVisibility?.(false);
+    events(sessions.get('device-2')!).onVisibility?.(true);
+    expect(hub.anyPhoneVisible).toBe(true);
+
+    // A phone that has gone is not looking.
+    hub.disconnect('device-2');
+    expect(hub.anyPhoneVisible).toBe(false);
+    hub.dispose();
+  });
+
+  it('forgets that a phone was on screen when it starts a new connection', async () => {
+    const { hub, sessions, connect } = makeHub();
+    await connect('device-1');
+    events(sessions.get('device-1')!).onVisibility?.(true);
+    events(sessions.get('device-1')!).onHandshake?.();
+    expect(hub.anyPhoneVisible).toBe(false);
+    hub.dispose();
   });
 });

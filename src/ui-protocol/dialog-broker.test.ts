@@ -398,3 +398,34 @@ describe('DialogBroker — what it remembers', () => {
     expect(await again).toMatchObject({ answer: { value: 'second' } });
   });
 });
+
+describe('DialogBroker — the opened questions, for push', () => {
+  it('tells its listeners of every question, once it is open', async () => {
+    const broker = new DialogBroker();
+    const heard: Array<{ id: string; open: boolean }> = [];
+    const stop = broker.onOpened((c) => heard.push({ id: c.id, open: broker.isOpen(c.id) }));
+
+    void broker.open(card('q1'));
+    void broker.open(card('q2', 'confirm'));
+    stop();
+    void broker.open(card('q3'));
+
+    expect(heard).toEqual([
+      { id: 'q1', open: true },
+      { id: 'q2', open: true },
+    ]);
+  });
+
+  it('opens the question whatever a listener does', async () => {
+    const lines: string[] = [];
+    const broker = new DialogBroker((line) => lines.push(line));
+    broker.onOpened(() => {
+      throw new Error('push broke');
+    });
+    const outcome = broker.open(card('q1'));
+    expect(broker.isOpen('q1')).toBe(true);
+    broker.settle('q1', { cancelled: true }, { place: 'panel' });
+    expect(await outcome).toMatchObject({ kind: 'answered' });
+    expect(lines.join('\n')).toMatch(/push broke/);
+  });
+});

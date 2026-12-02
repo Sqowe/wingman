@@ -184,7 +184,15 @@ export interface DeviceClientOptions {
   log?: (line: string) => void;
 }
 
-/** The inner message types this module knows — the rest are passed on. */
+/**
+ * The inner message types this module knows — the rest are passed on.
+ *
+ * `pushQuery` and `pushStatus` (stage 6) are deliberately **not** here: they
+ * are the UI's business, and the loader that is already in the users' relays
+ * (version 1) does not know them either — it passes them on as it passes
+ * every type it does not know. Keeping them out keeps this build and that
+ * one doing the same thing, so the relays need no update for push.
+ */
 const KNOWN_INNER_TYPES: ReadonlySet<string> = new Set<RemoteInnerMessage['t']>([
   'hello',
   'helloReply',

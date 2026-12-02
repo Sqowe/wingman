@@ -312,6 +312,10 @@ export function activate(context: vscode.ExtensionContext): void {
         // reconnect — and without starting anything that is not running.
         remoteManager.setToolOutputLimit(readRemoteSettings().toolOutputLimit);
       }
+      if (e.affectsConfiguration('sqoweWingman.remote.notifyOnFinish')) {
+        // Read at every notice: the running session follows at once.
+        remoteManager.setNotifyOnFinish(readRemoteSettings().notifyOnFinish);
+      }
       if (e.affectsConfiguration('sqoweWingman.showViewDiffButton')) {
         provider.postChatConfig(readShowViewDiffButton());
       }

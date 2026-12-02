@@ -328,6 +328,27 @@ describe("the phone's client, against a hand-made host", () => {
     expect(other[0]).toEqual({ t: 'pushKey', key: 'BASE64' });
   });
 
+  it("passes push's messages between the UI and the host as they are — as the loader in the relays does", async () => {
+    const { client, host, rooms, other } = await start();
+    await answerGreeting(host);
+    await waitUntil(() => rooms()[0]?.state === 'ready', 'the room');
+
+    expect(await client.sendInner(ROOM, { t: 'pushQuery' })).toBe(true);
+    expect(
+      await client.sendInner(ROOM, {
+        t: 'pushSubscribe',
+        subscription: { endpoint: 'https://fcm.googleapis.com/x' },
+        vapidPublicKey: 'BKey',
+      }),
+    ).toBe(true);
+    await waitUntil(() => host.received.length >= 3, 'the messages');
+    expect(host.received.map((m) => m['t'])).toEqual(['hello', 'pushQuery', 'pushSubscribe']);
+
+    await host.send({ t: 'pushStatus', publicKey: 'BKey', subscribed: true });
+    await waitUntil(() => other.length > 0, 'the status');
+    expect(other[0]).toEqual({ t: 'pushStatus', publicKey: 'BKey', subscribed: true });
+  });
+
   it('lets the UI send its own messages, and not the protocol\'s', async () => {
     const { client, host, rooms } = await start();
     await answerGreeting(host);

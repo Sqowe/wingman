@@ -23,9 +23,9 @@ import {
  * normaliser, which refuses an address that is unusable — or one that would
  * carry the relay's token in the clear.
  *
- * Two settings of the feature are **not** read here: `notifyOnFinish` (the
- * push stage). It is declared in the stage that implements it, so that no
- * setting in the settings UI promises something that does not happen yet.
+ * `notifyOnFinish` is on unless it is `false`: a value that is not a boolean
+ * falls back to the shipped default, not to something that switches the
+ * notifications off.
  */
 export function readRemoteSettings(): RemoteSettings {
   const config = vscode.workspace.getConfiguration(REMOTE_CONFIG_SECTION);
@@ -34,5 +34,6 @@ export function readRemoteSettings(): RemoteSettings {
     relayUrl: normalizeRelayUrl(config.get<string>('relayUrl', '')),
     autoStart: config.get<boolean>('autoStart', false) === true,
     toolOutputLimit: normalizeToolOutputLimit(config.get('toolOutputLimit')),
+    notifyOnFinish: config.get<boolean>('notifyOnFinish', true) !== false,
   };
 }

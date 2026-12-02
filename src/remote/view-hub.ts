@@ -50,7 +50,11 @@ import {
 import { base64Decode, type RemoteCrypto } from '../shared/remote-crypto';
 import { sizeOfJson } from '../shared/json-size';
 import type { HostMessage, UiDialogAnswerValue, UiDialogCancelMessage } from '../shared/messages';
-import type { RemoteHostBatch, RemoteInnerMessage } from '../shared/remote-messages';
+import type {
+  RemoteHostBatch,
+  RemoteInnerMessage,
+  RemotePushStatus,
+} from '../shared/remote-messages';
 import { REMOTE_MAX_BATCH_MESSAGES as REMOTE_MAX_BATCH_MESSAGES_LIMIT } from '../shared/remote-messages';
 import { RELAY_MAX_FRAME_BYTES } from '../shared/remote-envelope';
 import { CatchupBuffer, isInTranscript, transcriptIdentities } from './catchup-buffer';
@@ -214,6 +218,18 @@ export interface RemoteHostBridge {
   handleRemoteClientMessage(deviceId: string, raw: unknown): void;
   /** The hub was created — the provider posts to the phones through it. */
   setPhoneChannel(channel: PhoneChannel | undefined): void;
+  /**
+   * Hear the moments a push notification is about: a question was opened,
+   * or a run finished (§9). Optional — a bridge without it sends none.
+   */
+  onPushMoment?(listener: (moment: PushMoment) => void): { dispose(): void };
+}
+
+/** A moment a push notification may be sent for. */
+export interface PushMoment {
+  kind: 'question' | 'finished';
+  /** When the question runs out, epoch ms — pi's timeout. */
+  expiresAt?: number;
 }
 
 /** How the hub is set up. */
@@ -249,8 +265,25 @@ export interface ViewHubOptions {
    * the tests say otherwise.
    */
   catchupTimeoutMs?: number;
+  /**
+   * The phones' push messages — the window's push notifications answer them
+   * (§9). Without it, a phone that asks is told push is unavailable.
+   */
+  push?: PhonePushHandler;
   /** Where the hub's own lines go — the extension's output channel. */
   log?: (line: string) => void;
+}
+
+/**
+ * What a phone may ask of push — and how push stands for it afterwards.
+ *
+ * The hub carries the questions and the answers; what they mean is the
+ * notifier's business (`push-notifier.ts`).
+ */
+export interface PhonePushHandler {
+  status(deviceId: string): Promise<RemotePushStatus>;
+  subscribe(deviceId: string, subscription: unknown, vapidPublicKey: string): Promise<RemotePushStatus>;
+  unsubscribe(deviceId: string, endpoint: string): Promise<RemotePushStatus>;
 }
 
 /** What the hub knows about one phone. */
@@ -281,6 +314,11 @@ interface PhoneState {
   reserved: number;
   /** Whether the phone has greeted the host and may be sent the room. */
   ready: boolean;
+  /**
+   * Whether the phone's page is on screen — from its greeting, and from
+   * every change after it. A push is not sent while one is (§9).
+   */
+  visible: boolean;
   /**
    * Whether the phone has been revoked.
    *
@@ -444,6 +482,17 @@ export class ViewHub {
   /** How many phones have a session with this window. */
   public get sessionCount(): number {
     return this._phones.size;
+  }
+
+  /**
+   * Whether a phone has the page on screen now — one that is connected,
+   * paired and not being revoked. A push is not sent then (§9).
+   */
+  public get anyPhoneVisible(): boolean {
+    for (const state of this._phones.values()) {
+      if (state.visible && !state.revoked && state.session.established) return true;
+    }
+    return false;
   }
 
   /** The cap on a tool's output in the phone's copy. */
@@ -1030,6 +1079,8 @@ export class ViewHub {
             state.epoch += 1;
             state.incarnation += 1;
             state.ready = false;
+            // The new connection says whether it is on screen when it greets.
+            state.visible = false;
             state.cursor = 0;
             state.reserved = 0;
             state.pending = [];
@@ -1038,15 +1089,22 @@ export class ViewHub {
             state.deferredBytes = 0;
           },
           onVisibility: (visible) => {
-            this._log(`the phone ${deviceId} is ${visible ? 'on screen' : 'in the background'}`);
+            const state = this._phones.get(deviceId);
+            if (!state || state.session !== session) return;
+            state.visible = visible;
           },
-          onPushSubscribe: () => {
-            // Push arrives with the push stage (§9): the subscription is
-            // noted, so that the phone is not left wondering.
-            this._log(`the phone ${deviceId} asked for push notifications`);
+          // The phone's push messages: answered with how push stands for it
+          // now, to this phone alone (§9).
+          onPushQuery: () => {
+            void this._answerPush(deviceId, session, (push) => push.status(deviceId));
           },
-          onPushUnsubscribe: () => {
-            this._log(`the phone ${deviceId} gave up its push notifications`);
+          onPushSubscribe: (subscription, vapidPublicKey) => {
+            void this._answerPush(deviceId, session, (push) =>
+              push.subscribe(deviceId, subscription, vapidPublicKey),
+            );
+          },
+          onPushUnsubscribe: (endpoint) => {
+            void this._answerPush(deviceId, session, (push) => push.unsubscribe(deviceId, endpoint));
           },
           onClosed: (reason) => {
             this._log(`the session with ${deviceId} ended: ${reason}`);
@@ -1064,6 +1122,7 @@ export class ViewHub {
         flush: Promise.resolve(),
         reserved: 0,
         ready: false,
+        visible: false,
         revoked: false,
         epoch: 0,
         incarnation: 0,
@@ -1198,6 +1257,36 @@ export class ViewHub {
       return;
     }
     this._options.bridge.handleRemoteClientMessage(deviceId, checked);
+  }
+
+  /**
+   * Answer a phone's push message with how push stands for it.
+   *
+   * Only the session that asked is answered, and only while it is this
+   * phone's and the phone is not revoked: an answer is the phone's own
+   * business, like a reply to its prompt.
+   */
+  private async _answerPush(
+    deviceId: string,
+    session: PhoneSession,
+    ask: (push: PhonePushHandler) => Promise<RemotePushStatus>,
+  ): Promise<void> {
+    const current = (): PhoneState | undefined => {
+      const state = this._phones.get(deviceId);
+      return state && state.session === session && !state.revoked ? state : undefined;
+    };
+    if (!current()) return;
+    const push = this._options.push;
+    let status: RemotePushStatus;
+    try {
+      status = push ? await ask(push) : { t: 'pushStatus', subscribed: false, problem: 'unavailable' };
+    } catch (err) {
+      this._log(`a push message of the phone ${deviceId} could not be answered: ${String(err)}`);
+      status = { t: 'pushStatus', subscribed: false, problem: 'unavailable' };
+    }
+    const state = current();
+    if (!state || this._disposed) return;
+    void this._deliver(state, status);
   }
 
   /** The raw key of a paired phone, or none when it is not paired. */

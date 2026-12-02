@@ -142,15 +142,43 @@ describe('parseRemoteInnerMessage', () => {
   it('accepts catchup, push and revocation messages', () => {
     expect(parseRemoteInnerMessage({ t: 'catchup' }).ok).toBe(true);
     expect(
-      parseRemoteInnerMessage({ t: 'pushSubscribe', subscription: { endpoint: 'https://x' } }).ok,
+      parseRemoteInnerMessage({
+        t: 'pushSubscribe',
+        subscription: { endpoint: 'https://x' },
+        vapidPublicKey: 'BKey',
+      }).ok,
     ).toBe(true);
     expect(parseRemoteInnerMessage({ t: 'pushUnsubscribe', endpoint: 'https://x' }).ok).toBe(true);
     expect(parseRemoteInnerMessage({ t: 'deviceRevoked' }).ok).toBe(true);
   });
 
-  it('rejects a push subscription with nothing in it', () => {
+  it('rejects a push subscription with nothing in it, or without the key it was made for', () => {
     expect(parseRemoteInnerMessage({ t: 'pushSubscribe' }).ok).toBe(false);
-    expect(parseRemoteInnerMessage({ t: 'pushSubscribe', subscription: null }).ok).toBe(false);
+    expect(
+      parseRemoteInnerMessage({ t: 'pushSubscribe', subscription: null, vapidPublicKey: 'B' }).ok,
+    ).toBe(false);
+    expect(parseRemoteInnerMessage({ t: 'pushSubscribe', subscription: {} }).ok).toBe(false);
+    expect(
+      parseRemoteInnerMessage({ t: 'pushSubscribe', subscription: {}, vapidPublicKey: 7 }).ok,
+    ).toBe(false);
+  });
+
+  it('reads how push stands, field by field', () => {
+    expect(parseRemoteInnerMessage({ t: 'pushQuery' })).toEqual({ ok: true, message: { t: 'pushQuery' } });
+    expect(
+      parseRemoteInnerMessage({ t: 'pushStatus', publicKey: 'BKey', subscribed: true, extra: 1 }),
+    ).toEqual({ ok: true, message: { t: 'pushStatus', publicKey: 'BKey', subscribed: true } });
+    expect(
+      parseRemoteInnerMessage({ t: 'pushStatus', subscribed: false, problem: 'unsupported-service' })
+        .ok,
+    ).toBe(true);
+    expect(parseRemoteInnerMessage({ t: 'pushStatus' }).ok).toBe(false);
+    expect(parseRemoteInnerMessage({ t: 'pushStatus', subscribed: false, problem: 'other' }).ok).toBe(
+      false,
+    );
+    expect(parseRemoteInnerMessage({ t: 'pushStatus', subscribed: true, publicKey: 3 }).ok).toBe(
+      false,
+    );
   });
 
   it('accepts every version notice code', () => {
@@ -265,8 +293,10 @@ describe('message unions', () => {
       { t: 'part', id: 'm1', index: 0, count: 2, data: 'AAAA' },
       { t: 'catchup' },
       { t: 'visibility', visible: true },
-      { t: 'pushSubscribe', subscription: {} },
+      { t: 'pushSubscribe', subscription: {}, vapidPublicKey: 'BKey' },
       { t: 'pushUnsubscribe', endpoint: 'https://x' },
+      { t: 'pushQuery' },
+      { t: 'pushStatus', subscribed: false },
       { t: 'versionNotice', code: 'update-relay', message: 'x' },
       { t: 'deviceRevoked' },
       { t: 'hostMessage', message: { type: 'ready' } as never },

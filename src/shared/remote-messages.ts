@@ -290,8 +290,14 @@ export interface RemoteVisibility {
 /** The device subscribes to push notifications. */
 export interface RemotePushSubscribe {
   t: 'pushSubscribe';
-  /** The browser's push subscription, verbatim. */
+  /** The browser's push subscription, verbatim (`PushSubscription.toJSON()`). */
   subscription: unknown;
+  /**
+   * The VAPID public key the browser subscribed with — the one the host's
+   * `pushStatus` named. A subscription made for another key pair cannot be
+   * sent to, and the host refuses it.
+   */
+  vapidPublicKey: string;
 }
 
 /** The device unsubscribes from push notifications. */
@@ -300,6 +306,50 @@ export interface RemotePushUnsubscribe {
   /** The push endpoint being removed. */
   endpoint: string;
 }
+
+/**
+ * The device asks how push stands: the key to subscribe with, and whether
+ * the host has a subscription of this device.
+ *
+ * The UI asks, rather than being told at the greeting: the loader passes a
+ * message it does not know to the UI only while the UI is listening, and the
+ * greeting is answered before the UI runs (design doc §8.1, §9).
+ */
+export interface RemotePushQuery {
+  t: 'pushQuery';
+}
+
+/**
+ * How push stands for this device — the host's answer to `pushQuery`,
+ * `pushSubscribe` and `pushUnsubscribe`.
+ *
+ * The loader does not know this type, and hands it to the UI as it is.
+ */
+export interface RemotePushStatus {
+  t: 'pushStatus';
+  /** The machine's VAPID public key, base64url — absent when push is unavailable. */
+  publicKey?: string;
+  /** Whether the host holds a subscription of this device, for that key. */
+  subscribed: boolean;
+  /**
+   * Why not, when it matters to the user:
+   *
+   *  - `unavailable` — the computer cannot send notifications now;
+   *  - `unsupported-service` — the browser's push service is not one the
+   *    computer sends to;
+   *  - `refused` — the subscription was not kept (another key, say).
+   */
+  problem?: RemotePushProblem;
+}
+
+/** Why push does not work for a device. */
+export type RemotePushProblem = 'unavailable' | 'unsupported-service' | 'refused';
+
+const PUSH_PROBLEMS: ReadonlySet<string> = new Set<RemotePushProblem>([
+  'unavailable',
+  'unsupported-service',
+  'refused',
+]);
 
 /**
  * The host cannot serve this device as it is.
@@ -370,6 +420,8 @@ export type RemoteInnerMessage =
   | RemoteVisibility
   | RemotePushSubscribe
   | RemotePushUnsubscribe
+  | RemotePushQuery
+  | RemotePushStatus
   | RemoteVersionNotice
   | RemoteDeviceRevoked
   | RemoteHostPayload
@@ -608,13 +660,45 @@ export function parseRemoteInnerMessage(raw: unknown): RemoteInnerParseResult {
       if (raw['subscription'] === undefined || raw['subscription'] === null) {
         return { ok: false, reason: 'pushSubscribe: missing subscription' };
       }
-      return { ok: true, message: { t, subscription: raw['subscription'] } };
+      if (!isShortString(raw['vapidPublicKey'], 128)) {
+        return { ok: false, reason: 'pushSubscribe: invalid vapidPublicKey' };
+      }
+      return {
+        ok: true,
+        message: { t, subscription: raw['subscription'], vapidPublicKey: raw['vapidPublicKey'] },
+      };
 
     case 'pushUnsubscribe':
       if (!isShortString(raw['endpoint'], 2048)) {
         return { ok: false, reason: 'pushUnsubscribe: invalid endpoint' };
       }
       return { ok: true, message: { t, endpoint: raw['endpoint'] } };
+
+    case 'pushQuery':
+      return { ok: true, message: { t } };
+
+    case 'pushStatus': {
+      if (typeof raw['subscribed'] !== 'boolean') {
+        return { ok: false, reason: 'pushStatus: invalid subscribed' };
+      }
+      const publicKey = raw['publicKey'];
+      if (publicKey !== undefined && !isShortString(publicKey, 128)) {
+        return { ok: false, reason: 'pushStatus: invalid publicKey' };
+      }
+      const problem = raw['problem'];
+      if (problem !== undefined && (typeof problem !== 'string' || !PUSH_PROBLEMS.has(problem))) {
+        return { ok: false, reason: 'pushStatus: invalid problem' };
+      }
+      return {
+        ok: true,
+        message: {
+          t,
+          subscribed: raw['subscribed'],
+          ...(publicKey !== undefined ? { publicKey } : {}),
+          ...(problem !== undefined ? { problem: problem as RemotePushProblem } : {}),
+        },
+      };
+    }
 
     case 'versionNotice':
       if (

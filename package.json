@@ -406,6 +406,12 @@
           "maximum": 262144,
           "markdownDescription": "How much of a tool's output a phone gets, in characters. The full text always stays in VS Code — the phone gets a truncated copy, marked as cut, because a phone on a mobile connection cannot carry a megabyte of terminal output. Takes effect for the phones that are connected.",
           "scope": "application"
+        },
+        "sqoweWingman.remote.notifyOnFinish": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Send a push notification to the paired phones when the agent finishes a run, as well as when it needs an answer. A notification goes out only while this VS Code window is not focused and no phone has the page open; it says which window, never what the agent did. A phone turns notifications on from its own page.",
+          "scope": "application"
         }
       }
     }

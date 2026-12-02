@@ -94,10 +94,15 @@ export interface DeviceSessionEvents {
   onHandshake?: () => void;
   /** The phone's page went on or off screen. */
   onVisibility?: (visible: boolean) => void;
-  /** The phone subscribed to push notifications. */
-  onPushSubscribe?: (subscription: unknown) => void;
+  /**
+   * The phone subscribed to push notifications, with the VAPID public key it
+   * subscribed with.
+   */
+  onPushSubscribe?: (subscription: unknown, vapidPublicKey: string) => void;
   /** The phone unsubscribed from push notifications. */
   onPushUnsubscribe?: (endpoint: string) => void;
+  /** The phone asked how push stands for it. */
+  onPushQuery?: () => void;
   /** The session ended — the phone went away, or the host closed it. */
   onClosed?: (reason: string) => void;
 }
@@ -666,11 +671,15 @@ export class DeviceSession {
         return;
 
       case 'pushSubscribe':
-        this._options.events?.onPushSubscribe?.(message.subscription);
+        this._options.events?.onPushSubscribe?.(message.subscription, message.vapidPublicKey);
         return;
 
       case 'pushUnsubscribe':
         this._options.events?.onPushUnsubscribe?.(message.endpoint);
+        return;
+
+      case 'pushQuery':
+        this._options.events?.onPushQuery?.();
         return;
 
       case 'clientMessage':
@@ -699,6 +708,10 @@ export class DeviceSession {
     const generation = this._generation;
     this._greeted = true;
     this._visible = message.visible;
+    // The greeting says whether the page is on screen; the hub hears it the
+    // way it hears every later change, so that a push is not sent to a phone
+    // that is being looked at (§9).
+    this._options.events?.onVisibility?.(message.visible);
 
     if (message.protocolVersion !== REMOTE_PROTOCOL_VERSION) {
       await this.send({

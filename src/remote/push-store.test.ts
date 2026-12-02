@@ -14,6 +14,7 @@ import { generateVAPIDKeys } from 'web-push';
 import {
   PushStore,
   PushStoreError,
+  PUSH_INDEX_SECRET_KEY,
   PUSH_VAPID_SECRET_KEY,
   isPushSecret,
   isVapidKeys,
@@ -268,6 +269,30 @@ describe('PushStore — the subscriptions', () => {
   });
 });
 
+describe('PushStore — deleting the record that was sent to', () => {
+  it('deletes it while it is unchanged, and not once it was replaced', async () => {
+    const secrets = makeSecrets();
+    paired(secrets);
+    let now = 1;
+    const store = new PushStore(secrets, undefined, { now: () => now });
+    const { publicKey } = await store.vapidKeys();
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/same';
+    await store.setSubscription(DEVICE, subscription(endpoint), publicKey);
+    const sent = (await store.subscription(DEVICE))!;
+
+    // Replaced at the same endpoint, with new keys.
+    now = 2;
+    await store.setSubscription(DEVICE, subscription(endpoint), publicKey);
+    expect(await store.deleteIfUnchanged(sent)).toBe(false);
+    expect(await store.hasSubscription(DEVICE)).toBe(true);
+
+    const current = (await store.subscription(DEVICE))!;
+    expect(await store.deleteIfUnchanged(current)).toBe(true);
+    expect(await store.hasSubscription(DEVICE)).toBe(false);
+    expect(JSON.parse(secrets.values.get(PUSH_INDEX_SECRET_KEY) ?? '[]')).toEqual([]);
+  });
+});
+
 describe('PushStore — forgetting', () => {
   it('deletes the key pair, the named subscriptions and every other one it can list', async () => {
     const secrets = makeSecrets();
@@ -469,9 +494,131 @@ describe('PushStore — changes beside other windows', () => {
   });
 });
 
+describe('PushStore — the index Forget finds the subscriptions by', () => {
+  it('finds a subscription its phone no longer names — VS Code 1.82 cannot list secrets', async () => {
+    const secrets = makeSecrets(new Map(), false);
+    paired(secrets);
+    const store = new PushStore(secrets);
+    const { publicKey } = await store.vapidKeys();
+    await store.setSubscription(DEVICE, subscription(), publicKey);
+    // The phone was revoked, and the delete of its subscription failed.
+    secrets.values.delete(deviceSecretKey(DEVICE));
+
+    expect(await store.hasAnything()).toBe(true);
+    await store.clear([]);
+
+    expect([...secrets.values.keys()].filter(isPushSecret)).toEqual([]);
+    expect(await store.hasAnything()).toBe(false);
+  });
+
+  it('keeps the index when a delete fails, so the next Forget finds what is left', async () => {
+    const secrets = makeSecrets(new Map(), false);
+    paired(secrets);
+    const store = new PushStore(secrets);
+    const { publicKey } = await store.vapidKeys();
+    await store.setSubscription(DEVICE, subscription(), publicKey);
+    const remove = secrets.delete;
+    secrets.delete = async (key) => {
+      if (key === pushSubscriptionSecretKey(DEVICE)) throw new Error('keychain locked');
+      await remove(key);
+    };
+    await expect(store.clear([])).rejects.toThrow(/could not be deleted/);
+    expect(secrets.values.has(PUSH_INDEX_SECRET_KEY)).toBe(true);
+
+    secrets.delete = remove;
+    await store.clear([]);
+    expect([...secrets.values.keys()].filter(isPushSecret)).toEqual([]);
+  });
+
+  it('keeps the index on listable storage too when a subscription cannot be deleted', async () => {
+    const secrets = makeSecrets();
+    paired(secrets);
+    const store = new PushStore(secrets);
+    const { publicKey } = await store.vapidKeys();
+    await store.setSubscription(DEVICE, subscription(), publicKey);
+    const remove = secrets.delete;
+    const deleted: string[] = [];
+    secrets.delete = async (key) => {
+      deleted.push(key);
+      if (key === pushSubscriptionSecretKey(DEVICE)) throw new Error('keychain locked');
+      await remove(key);
+    };
+
+    await expect(store.clear([])).rejects.toThrow(/could not be deleted/);
+    expect(deleted).not.toContain(PUSH_INDEX_SECRET_KEY);
+    expect(secrets.values.has(PUSH_INDEX_SECRET_KEY)).toBe(true);
+    expect(await store.hasAnything()).toBe(true);
+
+    secrets.delete = remove;
+    await store.clear([]);
+    expect([...secrets.values.keys()].filter(isPushSecret)).toEqual([]);
+    expect(await store.hasAnything()).toBe(false);
+  });
+
+  it('takes a phone out of the index only once its subscription is gone', async () => {
+    const secrets = makeSecrets();
+    paired(secrets);
+    const store = new PushStore(secrets);
+    const { publicKey } = await store.vapidKeys();
+    await store.setSubscription(DEVICE, subscription(), publicKey);
+    expect(JSON.parse(secrets.values.get(PUSH_INDEX_SECRET_KEY) ?? '[]')).toEqual([DEVICE]);
+
+    const remove = secrets.delete;
+    secrets.delete = async () => {
+      throw new Error('keychain locked');
+    };
+    await expect(store.deleteSubscription(DEVICE)).rejects.toThrow();
+    expect(JSON.parse(secrets.values.get(PUSH_INDEX_SECRET_KEY) ?? '[]')).toEqual([DEVICE]);
+
+    secrets.delete = remove;
+    await store.deleteSubscription(DEVICE);
+    expect(JSON.parse(secrets.values.get(PUSH_INDEX_SECRET_KEY) ?? '[]')).toEqual([]);
+  });
+
+  it('reports a Forget whose index the storage cannot read, keeps it, and finishes later', async () => {
+    const secrets = makeSecrets(new Map(), false);
+    const store = new PushStore(secrets);
+    await store.vapidKeys();
+    secrets.values.set(PUSH_INDEX_SECRET_KEY, JSON.stringify([DEVICE]));
+    const get = secrets.get;
+    secrets.get = async (key) => {
+      if (key === PUSH_INDEX_SECRET_KEY) throw new Error('keychain locked');
+      return get(key);
+    };
+
+    await expect(store.clear([])).rejects.toThrow(/index/);
+    expect(secrets.values.has(PUSH_VAPID_SECRET_KEY)).toBe(false);
+    expect(secrets.values.has(PUSH_INDEX_SECRET_KEY)).toBe(true);
+
+    secrets.get = get;
+    await store.clear([]);
+    expect([...secrets.values.keys()].filter(isPushSecret)).toEqual([]);
+  });
+
+  it('gets past an index that is not one — Forget finishes, and is not offered again', async () => {
+    const log = vi.fn();
+    const secrets = makeSecrets();
+    paired(secrets);
+    const store = new PushStore(secrets, undefined, { log });
+    const { publicKey } = await store.vapidKeys();
+    await store.setSubscription(DEVICE, subscription(), publicKey);
+    secrets.values.set(PUSH_INDEX_SECRET_KEY, 'not json');
+
+    // Twice: the first must already finish.
+    await store.clear([]);
+    await store.clear([]);
+
+    // Listable storage: the subscription the index could not name is found too.
+    expect([...secrets.values.keys()].filter(isPushSecret)).toEqual([]);
+    expect(await store.hasAnything()).toBe(false);
+    expect(log.mock.calls.flat().join('\n')).toMatch(/not JSON/);
+  });
+});
+
 describe('isPushSecret', () => {
   it('knows the key pair and the subscriptions, and nothing else', () => {
     expect(isPushSecret(PUSH_VAPID_SECRET_KEY)).toBe(true);
+    expect(isPushSecret(PUSH_INDEX_SECRET_KEY)).toBe(true);
     expect(isPushSecret(pushSubscriptionSecretKey('x'))).toBe(true);
     expect(isPushSecret(deviceSecretKey('x'))).toBe(false);
     expect(isPushSecret('sqoweWingman.remote.devices')).toBe(false);

@@ -19,10 +19,11 @@ import type { SecretStorage } from 'vscode';
 import { FORGET_PAIRED_DEVICES, RemoteManager, REMOTE_TOKEN_SECRET_KEY } from './remote-manager';
 import type { PairingCodeMessage } from '../shared/messages';
 import { WebSocket } from 'ws';
-import { webcrypto } from 'node:crypto';
+import { createECDH, randomBytes as nodeRandomBytes, webcrypto } from 'node:crypto';
 import { decodeRelayEnvelope, encodeRelayEnvelope } from '../shared/remote-envelope';
 import { MockRelay } from './mock-relay';
 import type { PhoneChannel, RemoteHostBridge } from './view-hub';
+import { PushSender } from './push-sender';
 import type { RemoteSettings } from './settings';
 import {
   base64Decode,
@@ -282,6 +283,7 @@ function makeSettings(over: Partial<RemoteSettings> = {}): RemoteSettings {
     relayUrl: '',
     autoStart: false,
     toolOutputLimit: 16384,
+    notifyOnFinish: true,
     ...over,
   };
 }
@@ -1968,5 +1970,224 @@ describe('RemoteManager — the phones\' side, after the audit', () => {
     } finally {
       (vscode.workspace as unknown as { workspaceFolders: unknown }).workspaceFolders = undefined;
     }
+  });
+});
+
+// ─── Push (stage 6) ───────────────────────────────────────────────────────────
+
+describe('RemoteManager — push', () => {
+  const DEVICE_KEY = 'A'.repeat(43) + '=';
+
+  function pairedSecrets(): ReturnType<typeof makeSecrets> {
+    return makeSecrets({
+      [REMOTE_TOKEN_SECRET_KEY]: TOKEN,
+      'sqoweWingman.remote.devices': JSON.stringify([
+        { id: 'device-1', name: 'Pixel', pairedAt: 1_700_000_000_000 },
+      ]),
+      'sqoweWingman.remote.device.device-1': DEVICE_KEY,
+    });
+  }
+
+  function subscription(): Record<string, unknown> {
+    const ecdh = createECDH('prime256v1');
+    ecdh.generateKeys();
+    return {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+      keys: {
+        p256dh: ecdh.getPublicKey().toString('base64url'),
+        auth: nodeRandomBytes(16).toString('base64url'),
+      },
+    };
+  }
+
+  /** A bridge that keeps its push listeners, so the test can fire a moment. */
+  function pushBridge(): RemoteHostBridge & {
+    fire: (moment: { kind: 'question' | 'finished'; expiresAt?: number }) => void;
+    listeners: () => number;
+  } {
+    const listeners = new Set<(m: { kind: 'question' | 'finished'; expiresAt?: number }) => void>();
+    return {
+      catchupStatus: () => [],
+      catchupMessages: async () => [],
+      catchupDialogs: () => [],
+      handleRemoteClientMessage: () => undefined,
+      setPhoneChannel: () => undefined,
+      onPushMoment: (listener) => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      },
+      fire: (moment) => {
+        for (const listener of listeners) listener(moment);
+      },
+      listeners: () => listeners.size,
+    };
+  }
+
+  function fakeSender(): { sender: PushSender; sent: string[] } {
+    const sent: string[] = [];
+    const sender = new PushSender({
+      send: async (sub) => {
+        sent.push(sub.endpoint);
+        return { statusCode: 201 };
+      },
+    });
+    return { sender, sent };
+  }
+
+  it('sends a question to a subscribed phone while the window is not focused — and stops with Remote Control', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const bridge = pushBridge();
+    const { sender, sent } = fakeSender();
+    let focused = false;
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: pairedSecrets(),
+      bridge,
+      pushSender: sender,
+      windowFocused: () => focused,
+    });
+    const { publicKey } = await manager.push.vapidKeys();
+    expect(await manager.push.setSubscription('device-1', subscription(), publicKey)).toBe(true);
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+    expect(bridge.listeners()).toBe(1);
+
+    bridge.fire({ kind: 'question' });
+    await waitUntil(() => sent.length === 1, 'the notice to go out');
+
+    // The window has the focus: nothing.
+    focused = true;
+    bridge.fire({ kind: 'question' });
+    await quiet(50);
+    expect(sent).toHaveLength(1);
+
+    // Stopped: the listener is gone, nothing is sent.
+    focused = false;
+    manager.stop();
+    expect(bridge.listeners()).toBe(0);
+    bridge.fire({ kind: 'question' });
+    await quiet(50);
+    expect(sent).toHaveLength(1);
+    manager.dispose();
+  });
+
+  it('follows notifyOnFinish in the running session', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const bridge = pushBridge();
+    const { sender, sent } = fakeSender();
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: pairedSecrets(),
+      bridge,
+      pushSender: sender,
+      windowFocused: () => false,
+    });
+    const { publicKey } = await manager.push.vapidKeys();
+    await manager.push.setSubscription('device-1', subscription(), publicKey);
+    await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl, notifyOnFinish: false }));
+
+    bridge.fire({ kind: 'finished' });
+    await quiet(50);
+    expect(sent).toEqual([]);
+
+    manager.setNotifyOnFinish(true);
+    bridge.fire({ kind: 'finished' });
+    await waitUntil(() => sent.length === 1, 'the notice to go out');
+    manager.dispose();
+  });
+
+  it('shows in the device list whether a phone gets notifications', async () => {
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets: pairedSecrets() });
+    expect((await manager.listDevices())[0]?.push).toBe(false);
+    const { publicKey } = await manager.push.vapidKeys();
+    await manager.push.setSubscription('device-1', subscription(), publicKey);
+    expect((await manager.listDevices())[0]?.push).toBe(true);
+    manager.dispose();
+  });
+
+  it('deletes the subscription of a phone it revokes', async () => {
+    const secrets = pairedSecrets();
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets });
+    const { publicKey } = await manager.push.vapidKeys();
+    await manager.push.setSubscription('device-1', subscription(), publicKey);
+
+    expect(await manager.revokeDevice('device-1')).toBe(true);
+    expect(secrets.values.has('sqoweWingman.remote.push.sub.device-1')).toBe(false);
+    manager.dispose();
+  });
+
+  it('forgets the subscriptions and the key pair with the paired phones', async () => {
+    const secrets = pairedSecrets();
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets });
+    const { publicKey } = await manager.push.vapidKeys();
+    await manager.push.setSubscription('device-1', subscription(), publicKey);
+
+    expect(await manager.forgetRemoteData()).toBe(1);
+    // The device list is written empty; nothing else of Remote Control is left.
+    expect([...secrets.values.keys()].filter((k) => k.startsWith('sqoweWingman.remote.'))).toEqual([
+      'sqoweWingman.remote.devices',
+    ]);
+    expect(secrets.values.get('sqoweWingman.remote.devices')).toBe('[]');
+    manager.dispose();
+  });
+
+  it('forgets what it can when one part fails, and says so', async () => {
+    const secrets = pairedSecrets();
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets });
+    await manager.push.vapidKeys();
+    const remove = secrets.delete.bind(secrets);
+    (secrets as unknown as { delete: (key: string) => Promise<void> }).delete = async (key: string) => {
+      if (key === 'sqoweWingman.remote.push.vapid') throw new Error('keychain locked');
+      await remove(key);
+    };
+
+    await expect(manager.forgetRemoteData()).rejects.toThrow(/push secrets/);
+    expect(secrets.values.has(REMOTE_TOKEN_SECRET_KEY)).toBe(false);
+    expect(secrets.values.has('sqoweWingman.remote.device.device-1')).toBe(false);
+    manager.dispose();
+  });
+
+  it('says Forget did not finish when the device list cannot be read — and forgets push all the same', async () => {
+    const secrets = pairedSecrets();
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets });
+    const { publicKey } = await manager.push.vapidKeys();
+    await manager.push.setSubscription('device-1', subscription(), publicKey);
+    secrets.values.set('sqoweWingman.remote.devices', 'not json');
+
+    await expect(manager.forgetRemoteData()).rejects.toThrow();
+    expect(secrets.values.has('sqoweWingman.remote.push.sub.device-1')).toBe(false);
+    expect(secrets.values.has('sqoweWingman.remote.push.vapid')).toBe(false);
+    expect(secrets.values.has(REMOTE_TOKEN_SECRET_KEY)).toBe(false);
+    manager.dispose();
+  });
+
+  it('forgets the subscription a revocation could not delete', async () => {
+    const secrets = pairedSecrets();
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets });
+    const { publicKey } = await manager.push.vapidKeys();
+    await manager.push.setSubscription('device-1', subscription(), publicKey);
+    const remove = secrets.delete.bind(secrets);
+    const failing = secrets as unknown as { delete: (key: string) => PromiseLike<void> };
+    failing.delete = async (key: string) => {
+      if (key === 'sqoweWingman.remote.push.sub.device-1') throw new Error('keychain locked');
+      await remove(key);
+    };
+    expect(await manager.revokeDevice('device-1')).toBe(true);
+    expect(secrets.values.has('sqoweWingman.remote.push.sub.device-1')).toBe(true);
+    failing.delete = remove;
+
+    await manager.forgetRemoteData();
+    expect(secrets.values.has('sqoweWingman.remote.push.sub.device-1')).toBe(false);
+    manager.dispose();
+  });
+
+  it("drops its cached key pair when another window changes it", async () => {
+    const secrets = pairedSecrets();
+    const manager = new RemoteManager({ storageDir: tempDir(), secrets });
+    const first = await manager.push.vapidKeys();
+    secrets.values.delete('sqoweWingman.remote.push.vapid');
+    fireSecretChange('sqoweWingman.remote.push.vapid');
+    expect(await manager.push.existingVapidKeys()).toBeUndefined();
+    expect((await manager.push.vapidKeys()).publicKey).not.toBe(first.publicKey);
+    manager.dispose();
   });
 });

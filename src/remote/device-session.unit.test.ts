@@ -733,3 +733,44 @@ describe('DeviceSession — the barriers', () => {
     expect(await phone.session.send(card('q1'))).toBe(false);
   });
 });
+
+describe('DeviceSession — push and visibility (stage 6)', () => {
+  it('says whether the page is on screen at the greeting, and at every change', async () => {
+    const seen: boolean[] = [];
+    const phone = makePhone({
+      events: { onVisibility: (visible) => seen.push(visible) },
+    });
+    await phone.handshake();
+    await phone.session.onFrame(await phone.hello({ visible: true }));
+    await phone.session.onFrame(await phone.seal({ t: 'visibility', visible: false }));
+    expect(seen).toEqual([true, false]);
+    expect(phone.session.visible).toBe(false);
+  });
+
+  it("hands the phone's push messages on, with the key it subscribed with", async () => {
+    const heard: unknown[] = [];
+    const phone = makePhone({
+      events: {
+        onPushQuery: () => heard.push('query'),
+        onPushSubscribe: (subscription, key) => heard.push({ subscription, key }),
+        onPushUnsubscribe: (endpoint) => heard.push({ endpoint }),
+      },
+    });
+    await phone.handshake();
+    await phone.session.onFrame(await phone.hello());
+    await phone.session.onFrame(await phone.seal({ t: 'pushQuery' }));
+    await phone.session.onFrame(
+      await phone.seal({ t: 'pushSubscribe', subscription: { endpoint: 'e' }, vapidPublicKey: 'BKey' }),
+    );
+    await phone.session.onFrame(await phone.seal({ t: 'pushUnsubscribe', endpoint: 'e' }));
+    expect(heard).toEqual(['query', { subscription: { endpoint: 'e' }, key: 'BKey' }, { endpoint: 'e' }]);
+  });
+
+  it('takes no push message before the greeting', async () => {
+    const heard: string[] = [];
+    const phone = makePhone({ events: { onPushQuery: () => heard.push('query') } });
+    await phone.handshake();
+    await phone.session.onFrame(await phone.seal({ t: 'pushQuery' }));
+    expect(heard).toEqual([]);
+  });
+});

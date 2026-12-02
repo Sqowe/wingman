@@ -196,7 +196,8 @@ describe('manageRemoteDevices', () => {
     expect(pick).toHaveBeenCalledTimes(1);
     const items = pick.mock.calls[0][0] as Array<{ label: string; description: string }>;
     expect(items[0]?.label).toBe('iPhone Safari');
-    expect(items[0]?.description).toBe('not connected');
+    // Whether it is connected now, and whether it gets notifications (§6.1, §9).
+    expect(items[0]?.description).toBe('not connected · notifications off');
     manager.dispose();
   });
 

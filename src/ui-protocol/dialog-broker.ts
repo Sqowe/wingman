@@ -113,8 +113,24 @@ export class DialogBroker {
   private readonly _open = new Map<string, OpenQuestion>();
   /** The answers that settled the latest questions — for the late ones. */
   private readonly _settled = new Map<string, DialogSettlement>();
+  /** Who wants to know that a question was opened — the push notifications. */
+  private readonly _openedListeners = new Set<(card: UiDialogMessage) => void>();
 
   constructor(private readonly _log: (line: string) => void = () => undefined) {}
+
+  /**
+   * Hear every question that is opened, whatever shows it — the point the
+   * push notifications start from (design doc §9). Returns how to stop.
+   *
+   * A listener is told after the question is open, and a listener that
+   * throws changes nothing about the question.
+   */
+  public onOpened(listener: (card: UiDialogMessage) => void): () => void {
+    this._openedListeners.add(listener);
+    return () => {
+      this._openedListeners.delete(listener);
+    };
+  }
 
   /**
    * Open a question. The promise settles once, with the answer that won or
@@ -137,9 +153,17 @@ export class DialogBroker {
     }
     // An id answered before and asked again is a new question, not a late one.
     this._settled.delete(card.id);
-    return new Promise<DialogOutcome>((resolve) => {
+    const outcome = new Promise<DialogOutcome>((resolve) => {
       this._open.set(card.id, { card, places: new Map(), resolve });
     });
+    for (const listener of [...this._openedListeners]) {
+      try {
+        listener(card);
+      } catch (err) {
+        this._log(`[DialogBroker] a listener of question ${card.id} failed: ${String(err)}`);
+      }
+    }
+    return outcome;
   }
 
   /**

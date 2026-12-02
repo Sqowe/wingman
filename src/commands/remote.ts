@@ -91,7 +91,9 @@ export async function manageRemoteDevices(manager: RemoteManager): Promise<void>
   }
   const items = devices.map((device) => ({
     label: device.name,
-    description: device.connected ? 'connected' : 'not connected',
+    description:
+      `${device.connected ? 'connected' : 'not connected'} · ` +
+      `notifications ${device.push ? 'on' : 'off'}`,
     detail:
       `Paired ${formatWhen(device.pairedAt)} · ` +
       `last seen ${device.lastSeen !== undefined ? formatWhen(device.lastSeen) : 'never'}`,

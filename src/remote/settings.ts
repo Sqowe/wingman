@@ -41,6 +41,11 @@ export interface RemoteSettings {
    * marked as cut (§6.2).
    */
   toolOutputLimit: number;
+  /**
+   * Whether a phone is notified when a run finishes — a question always is
+   * (§9). On by default (§14).
+   */
+  notifyOnFinish: boolean;
 }
 
 /** The smallest cap the setting may be set to. */
