@@ -11,11 +11,11 @@ it **reuses pi's own configuration** — the same `~/.pi/agent/` global config a
 `.pi/` resources the pi CLI uses. Wingman is a different front-end over the same brain, not a
 separate tool with its own settings.
 
-> **Status — `0.4.6` preview.** Phases 0–8 are complete: native chat, tool cards, native diff,
-> commands, the extension-UI protocol bridge, sessions, and config/trust are all built and
-> tested. Phase 9 (packaging / Marketplace) is in progress, so for now you install from source
-> (see below). See [CHANGELOG.md](CHANGELOG.md) for what's new in each release, and the
-> [user docs](https://github.com/sqowe/wingman/blob/main/docs/wiki/index.md) for end-user guides.
+> **Status — `0.5.1` preview.** Phases 0–8 and Remote Control stages 1–7 are complete: native
+> chat, tool cards, native diff, commands, sessions, config/trust, and phone/browser Remote Control
+> are built and tested. Physical-phone validation is still being completed. Phase 9 (packaging /
+> Marketplace) is in progress, so for now you install from source (see below). See
+> [CHANGELOG.md](CHANGELOG.md) for what's new and the [user docs](docs/wiki/index.md) for guides.
 
 ## Features
 
@@ -68,6 +68,10 @@ separate tool with its own settings.
 - **Reload pi Agent** — restarts the pi sidecar in place from the chat view-title `⋯` menu or
   Command Palette. Re-resolves the pi binary on every reload and preserves the current
   conversation by resuming the saved session file.
+- **Remote Control** — continue the current session from a phone or another browser through your
+  own end-to-end-encrypted relay: read and send prompts, stop the agent, answer every question and
+  permission prompt, and receive Web Push notifications. Pairing is per phone, and devices can be
+  revoked from VS Code. See [Remote Control](#remote-control).
 - **Collapsible long prompts** — long user messages in the transcript collapse to a bounded
   height with a soft fade and a *Show more / Show less* toggle, so a wall-of-text prompt no
   longer pushes the assistant's reply out of view. Short messages are unaffected.
@@ -240,8 +244,8 @@ instead, point the trailing arg in `.vscode/launch.json` at `${workspaceFolder}`
 ### Option B — Package a VSIX and install it into your daily VS Code
 
 ```sh
-npm run vsce:package                       # produces sqowe-wingman-0.4.6.vsix
-code --install-extension sqowe-wingman-0.4.6.vsix
+npm run vsce:package                       # produces sqowe-wingman-0.5.1.vsix
+code --install-extension sqowe-wingman-0.5.1.vsix
 ```
 
 Or in VS Code: **Extensions** view ▸ **⋯** menu ▸ *Install from VSIX…* ▸ pick the file, then
@@ -290,29 +294,39 @@ are ignored with a brief note naming the model.
 ## Remote Control
 
 **Remote Control** continues the session that is open in VS Code from a phone or any other
-browser: read the transcript, send a prompt, stop the agent, and answer the questions and
-permission prompts pi raises. The agent keeps running on the computer; the phone is a second
-window onto it.
+browser: read the live transcript, send a text prompt, stop the agent, and answer every question
+and permission prompt pi raises. The first answer on VS Code or a paired phone wins. Optional Web
+Push notifications tell you when the agent needs an answer or finishes. The agent keeps running on
+the computer; the phone is a second window onto it.
 
-It is **off by default**, and it needs three things before it does anything:
+It is **off by default**, and every user deploys their own relay. There is no default or shared
+one: the relay serves the phone's loader and has to be trusted. The relay is the separate
+**`wingman-relay`** project; its `docs/self-hosting.md` guide covers Cloudflare Workers and
+Node/Docker. It routes end-to-end-encrypted frames and never sends push notifications itself.
 
-1. **Your own relay.** A small server that connects the VS Code window to the phone. There is no
-   default relay and no shared one — every user runs their own, because the relay serves the
-   phone's page and has to be trusted with it. The relay is a separate open-source project,
-   **`wingman-relay`**, with its own setup guide (`docs/self-hosting.md` in that repository). It
-   runs as a Docker container or as a Cloudflare Worker.
-2. **The relay's address**, in `sqoweWingman.remote.relayUrl`. It must be `https://` — the
-   extension presents the relay's token with every connection, so a token that travels in the
-   clear could be read and then used to open rooms on your relay. A plain `http://` address is
-   accepted only for a relay running on this computer.
-3. **The relay's token**, in `Sqowe Wingman: Set Remote Relay Token…`. It is kept in the
-   extension's secret storage, never in the settings.
+Set it up in this order:
 
-Then turn the feature on with `sqoweWingman.remote.enabled` and run
-**Sqowe Wingman: Start Remote Control**. The extension opens an outbound connection to the relay —
-no port is opened on this computer — and the phone pairs with a QR code.
+1. Turn on **`sqoweWingman.remote.enabled`** in **User settings**. Remote Control settings are
+   application-scoped, and its commands stay hidden until this switch is on.
+2. Set **`sqoweWingman.remote.relayUrl`** to your relay's `https://` address. Plain `http://` is
+   accepted only for a relay on this computer, because the token must not travel in the clear.
+3. Run **Sqowe Wingman: Set Remote Relay Token…**. The token is kept in secret storage, never in
+   settings.
+4. Run **Sqowe Wingman: Start Remote Control**. The extension opens an outbound connection — no
+   port is opened on this computer. `sqoweWingman.remote.autoStart` can do this in every window.
+5. Run **Sqowe Wingman: Pair a Phone** and approve the phone in VS Code. Start alone does not show
+   a QR code.
 
-The relay's setup guide is the reference for everything above; this section is the short version.
+On Android, pair in Chrome or its installed app. On iOS/iPadOS 16.4+, add the page to the Home
+Screen and pair **inside the installed app**, whose storage is separate from Safari. iPhone push
+requires the Home Screen app; Android Chrome can notify without installation. Turn notifications
+on from the phone's **Windows** list. They contain no question or command text, and are sent only
+while the VS Code window is unfocused and no phone has the page visible.
+
+**Manage Remote Devices** lists and revokes phones. `sqoweWingman.remote.toolOutputLimit` bounds
+tool output sent to a phone, and `sqoweWingman.remote.notifyOnFinish` controls finished-run
+notifications. See the [full Remote Control guide](docs/wiki/features/remote-control.md) for
+pairing, phone controls, limitations, and troubleshooting.
 
 ## Development
 
@@ -327,11 +341,15 @@ npm run test:integration # integration tests in a real VS Code host (@vscode/tes
 Iterate with `npm run watch:host` and `npm run watch:webview` in separate terminals, then launch
 the **Run Extension** debug target.
 
-The repo is split into two build targets:
+The repo builds the host and three web targets:
 
 - `src/` — the extension host (Node / TypeScript), bundled with **esbuild** into
   `dist/extension.js`.
-- `webview-ui/` — the React + Vite + Zustand webview, built into `dist/webview/`.
+- `webview-ui/` — the VS Code React + Vite + Zustand webview, built into `dist/webview/`.
+- `webview-ui/src/remote/` — the phone UI, built as one JS and one CSS file into `dist/remote/`
+  and shipped in the VSIX for encrypted delivery by the extension.
+- `webview-ui/src/loader/` and `webview-ui/sw/` — the small relay-served loader and service worker,
+  built into `dist/remote-loader/` and copied into `wingman-relay` with its `copy:loader` script.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and the `AI_*.md` files for the coding contracts.
 

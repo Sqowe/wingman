@@ -25,6 +25,13 @@ and `⋯` menu, or from the Sessions tree.
 | `sqoweWingman.trustProject` | Trust Project (.pi/ Resources) | Command Palette |
 | `sqoweWingman.renameSession` | Rename Session… | Right-click a session in the Sessions tree (hidden from the Command Palette) |
 | `sqoweWingman.reloadAgent` | Reload pi Agent… | Command Palette, Chat `⋯` menu |
+| `sqoweWingman.remoteStart` | Start Remote Control | Command Palette; shown when `sqoweWingman.remote.enabled` is on |
+| `sqoweWingman.remoteStop` | Stop Remote Control | Command Palette; shown when `sqoweWingman.remote.enabled` is on |
+| `sqoweWingman.remoteSetToken` | Set Remote Relay Token… | Command Palette; shown when `sqoweWingman.remote.enabled` is on |
+| `sqoweWingman.remotePair` | Pair a Phone | Command Palette; shown when `sqoweWingman.remote.enabled` is on |
+| `sqoweWingman.remoteDevices` | Manage Remote Devices | Command Palette or the Remote Control status-bar item; shown when `sqoweWingman.remote.enabled` is on |
+
+See [Remote Control](../features/remote-control.md) for setup, pairing, phone use, and notifications.
 
 ## Keybindings
 

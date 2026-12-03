@@ -7,6 +7,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Remote Control, stage 7: user and developer documentation
+
+The Remote Control documentation now covers the feature as built:
+
+- A [user guide](docs/wiki/features/remote-control.md) walks through deploying and configuring a
+  relay, pairing Android and iPhone devices, working from the phone, answering questions,
+  notifications, device management, limitations, and troubleshooting.
+- The wiki's command and settings references include all five Remote Control commands and all
+  five application-scoped settings.
+- `ARCHITECTURE.md` describes the host, phone, and relay boundaries; the AI coding rules cover
+  remote host policy, the two phone builds, the versioned loader API, and the loader's CSP.
+- The README has the working setup order and current build targets. Physical Android/iPhone and
+  real push-delivery checks remain explicitly open rather than being claimed as complete.
+
+### Added — Remote Control, stage 6: push notifications
+
+A paired phone can now be told when the agent needs an answer or has finished:
+
+- **The phone controls its subscription.** The **Windows** list offers **Turn on notifications**
+  and **Turn off notifications**. The computer's stored subscription is the record of "on": the
+  phone reports off only after the computer confirms that it removed that subscription. Startup
+  renewal and reconnects cannot undo a newer tap.
+- **Notifications respect what you are looking at.** Wingman sends only while the relevant VS Code
+  window is unfocused and no paired phone has the page on screen. Questions always qualify;
+  finished runs are controlled by `sqoweWingman.remote.notifyOnFinish` (on by default).
+- **The content stays generic.** A notice names the window and says only "Needs an answer" or
+  "Finished" — never the question, command, or agent output. Tapping it opens that window on the
+  phone. The extension host sends Web Push directly; the relay is not involved.
+- **Platform states are visible.** Unsupported browsers, denied permission, unavailable push, and
+  an iPhone running in a Safari tab rather than its Home Screen app each get their own explanation.
+
+The implementation passed the build, both typechecks, and 2,419 automated tests, plus a
+headless-Chrome subscription and encrypted-request check. Physical-phone delivery, lock-screen
+appearance, and notification taps remain manual validation steps.
+
+### Added — Remote Control, stage 5: every question on every surface
+
+The DialogBroker now owns every blocking pi dialog — select, confirm, input, and editor — for VS
+Code and every connected phone:
+
+- **The first answer wins.** pi receives exactly one response; every other surface is withdrawn and
+  shows the answer that counted. Dismissal is an answer too, and a second answer is identified as
+  late rather than sent again.
+- **VS Code keeps its native surfaces.** Short permission prompts stay quick picks and plain inputs
+  stay input boxes, while the phone gets a card for every kind. While Remote Control runs, a
+  confirmation becomes a chat card or a withdrawable Yes/No quick pick because a modal cannot be
+  taken back.
+- **Every surface can be withdrawn safely.** Quick picks, input boxes, editor documents, chat cards,
+  timeouts, resets, and pi shutdown no longer leave a dialog whose answer could go to the wrong pi
+  process. Closing the panel does not cancel a question a phone can still answer.
+- **Permission text stays exact.** Commands are shown as plain, fixed-width text rather than
+  markdown, and answers left in transcript records are bounded without truncating the answer sent
+  to pi.
+
+### Added — Remote Control, stage 4: the phone page
+
+The phone is now a working second window onto the current VS Code session:
+
+- **Pairing and connection run in a small relay-served loader.** It keeps the phone's
+  non-extractable key in IndexedDB, performs the encrypted handshake, reconnects, and caches the UI.
+  The loader includes a QR scanner and a paste-the-link fallback for iOS.
+- **The extension delivers the phone UI.** The remote Vite build travels through the encrypted
+  channel as a verified, versioned JS/CSS bundle, so the phone always runs the installed
+  extension's UI even when a self-hosted relay is older.
+- **The shared chat works remotely.** Read the live transcript and tool cards, send text prompts,
+  stop a turn, copy locally, and open links on the phone. VS Code-only actions and image attachment
+  are absent. Prompts entered on one surface appear on the other, and an offline phone marks an
+  unsent prompt instead of pretending it reached VS Code.
+- **Multiple VS Code windows have separate chats.** The phone's window list shows their connection
+  state and badges for questions waiting elsewhere. Long tool output and very long transcripts are
+  bounded for the phone with explicit cut notices.
+
+Android passed manual checks 1–10 against the Cloudflare relay. The remaining checks, iPhone,
+Node-target, and physical push validation are recorded separately in the design document.
+
 ### Added — Remote Control, stage 3c: the phones' side of the session
 
 The third step of **Remote Control**: the window that is open in VS Code now
@@ -53,9 +128,6 @@ conversation.
 - **The phones do not wait for the panel**: the session's status, the
   model and a withdrawn question reach them whether the panel is open or not.
 
-The phone's own page, the question cards on both surfaces and the push
-notifications come in the following stages.
-
 ### Added — Remote Control, stage 3b: pairing a phone
 
 The second step of **Remote Control**: a phone is paired with this computer
@@ -97,9 +169,6 @@ by scanning a QR code, and the paired phones can be listed and revoked.
   phones are kept, so turning it back on restores them; a notification
   offers to remove their keys and the relay token from this computer
   instead.
-
-The phone's own page, the question cards on both surfaces and the push
-notifications come in the following stages.
 
 ### Added — Remote Control, stage 3a: the host's connection
 
@@ -152,9 +221,6 @@ switched on.
   time at the same moment end up with the same machine — and not with two
   machines, which would leave a phone paired with one of them unknown to the
   other.
-
-The relay, the pairing, the phone's page, the question cards on both
-surfaces and the push notifications come in the following stages.
 
 ### Changed
 
