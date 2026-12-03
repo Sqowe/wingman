@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-03
+
 ### Added — Remote Control, stage 7: user and developer documentation
 
 The Remote Control documentation now covers the feature as built:
@@ -1015,7 +1017,8 @@ diff editor.
   the `sqoweWingman.piExecutablePath` setting or automatic detection from `PATH`
   and common install locations.
 
-[Unreleased]: https://github.com/sqowe/wingman/compare/v0.4.6...HEAD
+[Unreleased]: https://github.com/sqowe/wingman/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/sqowe/wingman/compare/v0.5.1...v0.5.2
 [0.4.6]: https://github.com/sqowe/wingman/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/sqowe/wingman/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/sqowe/wingman/compare/v0.4.3...v0.4.4
