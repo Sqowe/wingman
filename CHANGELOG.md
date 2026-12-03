@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Remote Control commands in the Chat menu
+
+All five Remote Control commands are now available from the Chat view's `⋯` menu as well as the
+Command Palette. They appear only while `sqoweWingman.remote.enabled` is on, so Start and Stop no
+longer require opening the Command Palette.
+
 ## [0.5.2] - 2026-12-03
 
 ### Added — Remote Control, stage 7: user and developer documentation

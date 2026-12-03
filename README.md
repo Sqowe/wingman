@@ -307,7 +307,8 @@ Node/Docker. It routes end-to-end-encrypted frames and never sends push notifica
 Set it up in this order:
 
 1. Turn on **`sqoweWingman.remote.enabled`** in **User settings**. Remote Control settings are
-   application-scoped, and its commands stay hidden until this switch is on.
+   application-scoped, and its commands stay hidden in the Command Palette and Chat **`⋯`** menu
+   until this switch is on.
 2. Set **`sqoweWingman.remote.relayUrl`** to your relay's `https://` address. Plain `http://` is
    accepted only for a relay on this computer, because the token must not travel in the clear.
 3. Run **Sqowe Wingman: Set Remote Relay Token…**. The token is kept in secret storage, never in

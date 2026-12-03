@@ -281,6 +281,31 @@
           "group": "3_agent@1"
         },
         {
+          "command": "sqoweWingman.remoteStart",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@1"
+        },
+        {
+          "command": "sqoweWingman.remoteStop",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@2"
+        },
+        {
+          "command": "sqoweWingman.remotePair",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@3"
+        },
+        {
+          "command": "sqoweWingman.remoteDevices",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@4"
+        },
+        {
+          "command": "sqoweWingman.remoteSetToken",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@5"
+        },
+        {
           "command": "sqoweWingman.refreshSessions",
           "when": "view == sqoweWingman.sessions",
           "group": "navigation@1"

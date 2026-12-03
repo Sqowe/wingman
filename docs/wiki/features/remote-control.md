@@ -35,7 +35,7 @@ Then, in VS Code:
 1. Open **User settings**, not Workspace settings. Remote Control settings apply to the whole
    application, so a project cannot enable it or redirect your relay.
 2. Turn on `sqoweWingman.remote.enabled`. The Remote Control commands appear in the Command
-   Palette only after this switch is on.
+   Palette and the Chat **`⋯`** menu only after this switch is on.
 3. Set `sqoweWingman.remote.relayUrl` to your relay's `https://` address. Plain `http://` is
    accepted only for a relay running on this computer.
 4. Run **Sqowe Wingman: Set Remote Relay Token…** and paste the token. It is kept in VS Code's
@@ -182,7 +182,7 @@ becomes visible; this does not unpair the phone.
 
 | What you see | What to do |
 | --- | --- |
-| No Remote Control commands in the Command Palette | Turn on `sqoweWingman.remote.enabled` in **User** settings first. |
+| No Remote Control commands in the Command Palette or Chat `⋯` menu | Turn on `sqoweWingman.remote.enabled` in **User** settings first. |
 | Start succeeds but there is no QR code | Run **Sqowe Wingman: Pair a Phone**; Start only opens the connection. |
 | The code expired, was used, or the relay connection dropped | Run **Pair a Phone** again and use the new code. |
 | The phone says to update the relay | Update your self-hosted relay and its loader to a version your extension supports. |
@@ -195,15 +195,16 @@ becomes visible; this does not unpair the phone.
 
 ## Commands & settings
 
-Remote Control commands are hidden from the Command Palette while the master switch is off.
+Remote Control commands are hidden from the Command Palette and Chat `⋯` menu while the master
+switch is off.
 
 | Command | How to run |
 | --- | --- |
-| Start Remote Control | Command Palette → **Sqowe Wingman: Start Remote Control** |
-| Stop Remote Control | Command Palette → **Sqowe Wingman: Stop Remote Control** |
-| Set Remote Relay Token… | Command Palette → **Sqowe Wingman: Set Remote Relay Token…** |
-| Pair a Phone | Command Palette → **Sqowe Wingman: Pair a Phone** |
-| Manage Remote Devices | Command Palette → **Sqowe Wingman: Manage Remote Devices**, or click the Remote Control status-bar item |
+| Start Remote Control | Command Palette → **Sqowe Wingman: Start Remote Control**, or Chat `⋯` → **Start Remote Control** |
+| Stop Remote Control | Command Palette → **Sqowe Wingman: Stop Remote Control**, or Chat `⋯` → **Stop Remote Control** |
+| Set Remote Relay Token… | Command Palette → **Sqowe Wingman: Set Remote Relay Token…**, or Chat `⋯` → **Set Remote Relay Token…** |
+| Pair a Phone | Command Palette → **Sqowe Wingman: Pair a Phone**, or Chat `⋯` → **Pair a Phone** |
+| Manage Remote Devices | Command Palette → **Sqowe Wingman: Manage Remote Devices**, Chat `⋯` → **Manage Remote Devices**, or click the Remote Control status-bar item |
 
 All five settings are application-scoped and belong in User settings.
 
