@@ -766,6 +766,29 @@ describe('DeviceSession — push and visibility (stage 6)', () => {
     expect(heard).toEqual(['query', { subscription: { endpoint: 'e' }, key: 'BKey' }, { endpoint: 'e' }]);
   });
 
+  it("hands the phone's request numbers on", async () => {
+    const heard: unknown[] = [];
+    const phone = makePhone({
+      events: {
+        onPushQuery: (ref) => heard.push(['query', ref]),
+        onPushSubscribe: (_s, _k, ref) => heard.push(['subscribe', ref]),
+        onPushUnsubscribe: (endpoint, ref) => heard.push(['unsubscribe', endpoint, ref]),
+      },
+    });
+    await phone.handshake();
+    await phone.session.onFrame(await phone.hello());
+    await phone.session.onFrame(await phone.seal({ t: 'pushQuery', ref: 1 }));
+    await phone.session.onFrame(
+      await phone.seal({ t: 'pushSubscribe', subscription: {}, vapidPublicKey: 'B', ref: 2 }),
+    );
+    await phone.session.onFrame(await phone.seal({ t: 'pushUnsubscribe', ref: 3 }));
+    expect(heard).toEqual([
+      ['query', 1],
+      ['subscribe', 2],
+      ['unsubscribe', undefined, 3],
+    ]);
+  });
+
   it('takes no push message before the greeting', async () => {
     const heard: string[] = [];
     const phone = makePhone({ events: { onPushQuery: () => heard.push('query') } });

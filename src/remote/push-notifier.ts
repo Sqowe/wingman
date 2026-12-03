@@ -114,8 +114,11 @@ export class PushNotifier {
     return this.status(deviceId, 'refused');
   }
 
-  /** A phone unsubscribed from one endpoint. */
-  public async unsubscribe(deviceId: string, endpoint: string): Promise<RemotePushStatus> {
+  /**
+   * A phone unsubscribed — from one endpoint, or, without one, from whatever
+   * the host holds for it: the phone's Turn off.
+   */
+  public async unsubscribe(deviceId: string, endpoint?: string): Promise<RemotePushStatus> {
     try {
       await this._options.store.deleteSubscription(deviceId, endpoint);
       this._log(`the phone ${deviceId} turned notifications off`);

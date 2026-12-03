@@ -7,10 +7,13 @@
  * way the real one is before the UI runs.
  */
 
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DeviceClientState, RoomInfo } from '@shared/remote-device-client';
 import { LOADER_API_GLOBAL, type WingmanLoaderApi } from './loader-api';
+import type { PushPlatform } from './push';
+import { base64UrlEncode } from '@shared/remote-crypto';
 
 vi.mock('../App', () => ({ default: () => <div data-testid="chat">the chat</div> }));
 
@@ -22,6 +25,9 @@ function fakeLoader(options: { open?: string; rooms: RoomInfo[]; connection?: De
   const roomListeners = new Set<(rooms: readonly RoomInfo[]) => void>();
   const stateListeners = new Set<(state: DeviceClientState) => void>();
   const hostListeners = new Set<HostListener>();
+  const otherListeners = new Set<(room: string, message: Record<string, unknown>) => void>();
+  /** The number of the latest request of each kind — the host echoes it. */
+  const lastRef = new Map<string, number>();
   const api: WingmanLoaderApi = {
     apiVersion: 1,
     loaderVersion: '1',
@@ -42,9 +48,15 @@ function fakeLoader(options: { open?: string; rooms: RoomInfo[]; connection?: De
       hostListeners.add(listener);
       return () => hostListeners.delete(listener);
     },
-    onOther: () => () => undefined,
+    onOther: (listener) => {
+      otherListeners.add(listener);
+      return () => otherListeners.delete(listener);
+    },
     sendClient: async () => true,
-    sendInner: async () => true,
+    sendInner: vi.fn(async (_room: string, message: Record<string, unknown>) => {
+      if (typeof message['ref'] === 'number') lastRef.set(String(message['t']), message['ref']);
+      return true;
+    }),
     forget: vi.fn(async () => undefined),
   };
   return {
@@ -60,17 +72,33 @@ function fakeLoader(options: { open?: string; rooms: RoomInfo[]; connection?: De
     deliver: (room: string, messages: Record<string, unknown>[]) => {
       for (const listener of hostListeners) listener(room, messages);
     },
+    /** The computer answers the latest request of a kind, with its number — as the host does. */
+    other: (room: string, message: Record<string, unknown>, to = 'pushQuery') => {
+      const ref = lastRef.get(to);
+      const answer = ref === undefined ? message : { ...message, ref };
+      for (const listener of otherListeners) listener(room, answer);
+    },
   };
 }
 
 const scope = globalThis as Record<string, unknown>;
 
-async function renderPhone(options: Parameters<typeof fakeLoader>[0]) {
+/** A browser with no push — what the frame tests run in unless they say otherwise. */
+const NO_PUSH: PushPlatform = {
+  support: () => 'unsupported',
+  permission: () => 'default',
+  pushManager: async () => undefined,
+};
+
+async function renderPhone(
+  options: Parameters<typeof fakeLoader>[0],
+  pushPlatform: PushPlatform = NO_PUSH,
+) {
   const loader = fakeLoader(options);
   scope[LOADER_API_GLOBAL] = loader.api;
   vi.resetModules();
   const { RemoteApp } = await import('./RemoteApp');
-  render(<RemoteApp />);
+  render(<RemoteApp pushPlatform={pushPlatform} />);
   return loader;
 }
 
@@ -85,7 +113,7 @@ describe("the phone's frame", () => {
   it("shows the open window's chat, its name and the connection", async () => {
     await renderPhone({ open: 'r1', rooms: [ready('r1', 'wingman')] });
 
-    expect(screen.getByRole('heading').textContent).toBe('wingman');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('wingman');
     expect(screen.getByText('Connected')).toBeTruthy();
     expect(screen.getByTestId('chat')).toBeTruthy();
   });
@@ -93,7 +121,7 @@ describe("the phone's frame", () => {
   it('shows the windows when none is open', async () => {
     await renderPhone({ rooms: [ready('r1', 'one'), ready('r2', 'two')] });
 
-    expect(screen.getByRole('heading').textContent).toBe('Windows');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Windows');
     expect(screen.getByText('one')).toBeTruthy();
     expect(screen.getByText('two')).toBeTruthy();
     expect(screen.queryByTestId('chat')).toBeNull();
@@ -135,7 +163,7 @@ describe("the phone's frame", () => {
     fireEvent.click(screen.getByText('one'));
 
     expect(loader.api.openRoom).not.toHaveBeenCalled();
-    expect(screen.getByRole('heading').textContent).toBe('one');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('one');
   });
 
   it('does not open a window that cannot be reached, and says why', async () => {
@@ -193,5 +221,105 @@ describe("the phone's frame", () => {
     render(<RemoteApp />);
 
     expect(screen.getByText(/runs inside the Wingman page/)).toBeTruthy();
+  });
+});
+
+describe("the phone's notifications", () => {
+  // A VAPID public key: 65 bytes, an uncompressed point.
+  const KEY = (() => {
+    const bytes = new Uint8Array(65).fill(1);
+    bytes[0] = 0x04;
+    return base64UrlEncode(bytes);
+  })();
+
+  function browser(permission: 'default' | 'granted' = 'default'): PushPlatform & {
+    subscribe: { mock: { calls: unknown[][] } };
+  } {
+    const subscribe = vi.fn(async (_options: unknown) => ({
+      endpoint: 'https://fcm.googleapis.com/fcm/send/1',
+      toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/1' }),
+      unsubscribe: async () => true,
+    }));
+    return {
+      support: () => 'available',
+      permission: () => permission,
+      pushManager: async () => ({ getSubscription: async () => null, subscribe }),
+          subscribe,
+    };
+  }
+
+  it('are offered with the windows, and turned on with a tap', async () => {
+    const platform = browser();
+    const loader = await renderPhone({ rooms: [ready('r1', 'one')] }, platform);
+    expect(screen.getByText('Checking notifications…')).toBeTruthy();
+    expect(loader.api.sendInner).toHaveBeenCalledWith('r1', { t: 'pushQuery', ref: expect.any(Number) });
+
+    await act(async () => {
+      // The push manager is ready first, then the computer answers.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      loader.other('r1', { t: 'pushStatus', publicKey: KEY, subscribed: false });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on notifications' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(platform.subscribe).toHaveBeenCalledTimes(1);
+    expect(loader.api.sendInner).toHaveBeenCalledWith(
+      'r1',
+      expect.objectContaining({ t: 'pushSubscribe', vapidPublicKey: KEY }),
+    );
+    await act(async () => {
+      loader.other('r1', { t: 'pushStatus', publicKey: KEY, subscribed: true }, 'pushSubscribe');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByRole('button', { name: 'Turn off notifications' })).toBeTruthy();
+  });
+
+  it('send an iPhone in a Safari tab to the Home Screen app', async () => {
+    await renderPhone(
+      { rooms: [ready('r1', 'one')] },
+      { ...NO_PUSH, support: () => 'needs-home-screen' },
+    );
+    expect(screen.getByText(/notifications reach only the Home Screen app/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /notifications/ })).toBeNull();
+  });
+
+  it('say what the computer cannot do', async () => {
+    const loader = await renderPhone({ rooms: [ready('r1', 'one')] }, browser());
+    await act(async () => {
+      loader.other('r1', { t: 'pushStatus', subscribed: false, problem: 'unavailable' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByText('The computer cannot send notifications right now.')).toBeTruthy();
+  });
+});
+
+describe("the phone's notifications, in StrictMode", () => {
+  it('ask the computer and become usable when React runs the effect twice', async () => {
+    const loader = fakeLoader({ rooms: [ready('r1', 'one')] });
+    scope[LOADER_API_GLOBAL] = loader.api;
+    vi.resetModules();
+    const { RemoteApp } = await import('./RemoteApp');
+    const platform: PushPlatform = {
+      support: () => 'available',
+      permission: () => 'default',
+      pushManager: async () => ({ getSubscription: async () => null, subscribe: vi.fn() }),
+        };
+    render(
+      <StrictMode>
+        <RemoteApp pushPlatform={platform} />
+      </StrictMode>,
+    );
+    expect(loader.api.sendInner).toHaveBeenCalledWith('r1', { t: 'pushQuery', ref: expect.any(Number) });
+    const key = new Uint8Array(65).fill(1);
+    key[0] = 0x04;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      loader.other('r1', { t: 'pushStatus', publicKey: base64UrlEncode(key), subscribed: false });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByRole('button', { name: 'Turn on notifications' })).toBeTruthy();
   });
 });

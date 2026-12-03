@@ -283,7 +283,7 @@ export interface ViewHubOptions {
 export interface PhonePushHandler {
   status(deviceId: string): Promise<RemotePushStatus>;
   subscribe(deviceId: string, subscription: unknown, vapidPublicKey: string): Promise<RemotePushStatus>;
-  unsubscribe(deviceId: string, endpoint: string): Promise<RemotePushStatus>;
+  unsubscribe(deviceId: string, endpoint?: string): Promise<RemotePushStatus>;
 }
 
 /** What the hub knows about one phone. */
@@ -430,6 +430,13 @@ export class ViewHub {
   private readonly _options: ViewHubOptions;
   /** The phones, by device id. */
   private readonly _phones = new Map<string, PhoneState>();
+  /**
+   * Push work of each device, one message after another across session
+   * replacements. A slow subscribe of an old session must not finish after
+   * a newer turn-off of a new one. Only the answer belongs to a session;
+   * the accepted store operation belongs to the device.
+   */
+  private readonly _pushQueues = new Map<string, Promise<void>>();
   /** The sessions being made — one per phone, even when two frames arrive at once. */
   private readonly _creating = new Map<string, Promise<PhoneState | undefined>>();
   /**
@@ -1095,16 +1102,18 @@ export class ViewHub {
           },
           // The phone's push messages: answered with how push stands for it
           // now, to this phone alone (§9).
-          onPushQuery: () => {
-            void this._answerPush(deviceId, session, (push) => push.status(deviceId));
+          onPushQuery: (ref) => {
+            void this._answerPush(deviceId, session, ref, (push) => push.status(deviceId));
           },
-          onPushSubscribe: (subscription, vapidPublicKey) => {
-            void this._answerPush(deviceId, session, (push) =>
+          onPushSubscribe: (subscription, vapidPublicKey, ref) => {
+            void this._answerPush(deviceId, session, ref, (push) =>
               push.subscribe(deviceId, subscription, vapidPublicKey),
             );
           },
-          onPushUnsubscribe: (endpoint) => {
-            void this._answerPush(deviceId, session, (push) => push.unsubscribe(deviceId, endpoint));
+          onPushUnsubscribe: (endpoint, ref) => {
+            void this._answerPush(deviceId, session, ref, (push) =>
+              push.unsubscribe(deviceId, endpoint),
+            );
           },
           onClosed: (reason) => {
             this._log(`the session with ${deviceId} ended: ${reason}`);
@@ -1262,13 +1271,15 @@ export class ViewHub {
   /**
    * Answer a phone's push message with how push stands for it.
    *
-   * Only the session that asked is answered, and only while it is this
-   * phone's and the phone is not revoked: an answer is the phone's own
-   * business, like a reply to its prompt.
+   * Work accepted from the current session runs in the device's queue,
+   * which survives a reconnect and orders its store mutations. Only the
+   * session that asked is answered, and only while it is still current and
+   * not revoked: an answer is the phone's own business, like its prompt's.
    */
   private async _answerPush(
     deviceId: string,
     session: PhoneSession,
+    ref: number | undefined,
     ask: (push: PhonePushHandler) => Promise<RemotePushStatus>,
   ): Promise<void> {
     const current = (): PhoneState | undefined => {
@@ -1276,17 +1287,36 @@ export class ViewHub {
       return state && state.session === session && !state.revoked ? state : undefined;
     };
     if (!current()) return;
-    const push = this._options.push;
-    let status: RemotePushStatus;
-    try {
-      status = push ? await ask(push) : { t: 'pushStatus', subscribed: false, problem: 'unavailable' };
-    } catch (err) {
-      this._log(`a push message of the phone ${deviceId} could not be answered: ${String(err)}`);
-      status = { t: 'pushStatus', subscribed: false, problem: 'unavailable' };
-    }
-    const state = current();
-    if (!state || this._disposed) return;
-    void this._deliver(state, status);
+    const answer = async (): Promise<void> => {
+      const push = this._options.push;
+      let status: RemotePushStatus;
+      try {
+        status = push ? await ask(push) : { t: 'pushStatus', subscribed: false, problem: 'unavailable' };
+      } catch (err) {
+        this._log(`a push message of the phone ${deviceId} could not be answered: ${String(err)}`);
+        status = { t: 'pushStatus', subscribed: false, problem: 'unavailable' };
+      }
+      const state = current();
+      if (!state || this._disposed) return;
+      // The request's own number goes back with its answer: the phone
+      // matches the answer to the request by it.
+      await this._deliver(state, ref !== undefined ? { ...status, ref } : status);
+    };
+    // Whatever happens to one answer — its delivery included — is this
+    // queue's to log: the next message is answered all the same, and the
+    // callers (which do not wait) see no rejection.
+    const safely = (): Promise<void> =>
+      answer().catch((err: unknown) => {
+        this._log(`a push answer to the phone ${deviceId} could not be sent: ${String(err)}`);
+      });
+    const previous = this._pushQueues.get(deviceId) ?? Promise.resolve();
+    const run = previous.then(safely, safely);
+    this._pushQueues.set(deviceId, run);
+    // An empty, settled queue need not be kept. Never remove a newer one.
+    void run.then(() => {
+      if (this._pushQueues.get(deviceId) === run) this._pushQueues.delete(deviceId);
+    });
+    await run;
   }
 
   /** The raw key of a paired phone, or none when it is not paired. */

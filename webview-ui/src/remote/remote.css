@@ -201,6 +201,47 @@ body {
   grid-column: 2;
 }
 
+.phone-push {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: 8px;
+}
+
+.phone-push__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.phone-push__text {
+  margin: 0;
+  color: var(--vscode-descriptionForeground);
+}
+
+.phone-push__button {
+  font: inherit;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.phone-push__button--secondary {
+  background: transparent;
+  color: var(--vscode-foreground);
+  border-color: var(--vscode-widget-border);
+}
+
+.phone-push__button:disabled {
+  opacity: 0.6;
+}
+
 .phone-forget {
   align-self: flex-start;
   font: inherit;

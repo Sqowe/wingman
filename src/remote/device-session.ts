@@ -98,11 +98,11 @@ export interface DeviceSessionEvents {
    * The phone subscribed to push notifications, with the VAPID public key it
    * subscribed with.
    */
-  onPushSubscribe?: (subscription: unknown, vapidPublicKey: string) => void;
-  /** The phone unsubscribed from push notifications. */
-  onPushUnsubscribe?: (endpoint: string) => void;
+  onPushSubscribe?: (subscription: unknown, vapidPublicKey: string, ref?: number) => void;
+  /** The phone unsubscribed from push notifications — from one endpoint, or from all. */
+  onPushUnsubscribe?: (endpoint: string | undefined, ref?: number) => void;
   /** The phone asked how push stands for it. */
-  onPushQuery?: () => void;
+  onPushQuery?: (ref?: number) => void;
   /** The session ended — the phone went away, or the host closed it. */
   onClosed?: (reason: string) => void;
 }
@@ -671,15 +671,15 @@ export class DeviceSession {
         return;
 
       case 'pushSubscribe':
-        this._options.events?.onPushSubscribe?.(message.subscription, message.vapidPublicKey);
+        this._options.events?.onPushSubscribe?.(message.subscription, message.vapidPublicKey, message.ref);
         return;
 
       case 'pushUnsubscribe':
-        this._options.events?.onPushUnsubscribe?.(message.endpoint);
+        this._options.events?.onPushUnsubscribe?.(message.endpoint, message.ref);
         return;
 
       case 'pushQuery':
-        this._options.events?.onPushQuery?.();
+        this._options.events?.onPushQuery?.(message.ref);
         return;
 
       case 'clientMessage':

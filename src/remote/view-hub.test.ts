@@ -1809,6 +1809,146 @@ describe('ViewHub — push', () => {
     hub.dispose();
   });
 
+  it("routes an unsubscribe without an endpoint — the phone's Turn off — and answers it", async () => {
+    const push = pushHandler();
+    const { hub, sessions, connect } = makeHub({ push });
+    await connect('device-1');
+    const one = sessions.get('device-1')!;
+    events(one).onPushUnsubscribe?.(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(push.unsubscribe).toHaveBeenCalledWith('device-1', undefined);
+    expect(one.offered.at(-1)).toEqual({ ...STATUS, subscribed: false });
+    hub.dispose();
+  });
+
+  it('answers one phone\'s push messages in the order they came — a slow answer is not overtaken', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const push = {
+      ...pushHandler(),
+      // The question is slow; the turn-off after it is quick.
+      status: vi.fn(async () => {
+        await held;
+        return { t: 'pushStatus' as const, publicKey: 'BKey', subscribed: true };
+      }),
+      unsubscribe: vi.fn(async () => ({ t: 'pushStatus' as const, publicKey: 'BKey', subscribed: false })),
+    };
+    const { hub, sessions, connect } = makeHub({ push });
+    await connect('device-1');
+    const one = sessions.get('device-1')!;
+
+    events(one).onPushQuery?.();
+    events(one).onPushUnsubscribe?.(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(push.unsubscribe).not.toHaveBeenCalled();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(one.offered.filter((m) => m.t === 'pushStatus').map((m) => (m as { subscribed: boolean }).subscribed)).toEqual([
+      true,
+      false,
+    ]);
+    hub.dispose();
+  });
+
+  it('keeps push mutations in device order across phone sessions', async () => {
+    let stored = false;
+    const order: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const push = {
+      ...pushHandler(),
+      subscribe: vi.fn(async () => {
+        order.push('subscribe:start');
+        await held;
+        stored = true;
+        order.push('subscribe:end');
+        return STATUS;
+      }),
+      unsubscribe: vi.fn(async () => {
+        order.push('unsubscribe');
+        stored = false;
+        return { ...STATUS, subscribed: false };
+      }),
+    };
+    const { hub, sessions, connect } = makeHub({ push });
+    await connect('device-1');
+    const first = sessions.get('device-1')!;
+    events(first).onPushSubscribe?.({ endpoint: 'e' }, 'BKey', 1);
+    await sleep(0);
+
+    hub.disconnect('device-1');
+    await connect('device-1');
+    const second = sessions.get('device-1')!;
+    expect(second).not.toBe(first);
+    events(second).onPushUnsubscribe?.(undefined, 2);
+    await sleep(10);
+    release();
+    for (let i = 0; i < 10; i++) await sleep(0);
+
+    expect(order).toEqual(['subscribe:start', 'subscribe:end', 'unsubscribe']);
+    expect(stored).toBe(false);
+    hub.dispose();
+  });
+
+  it("gives every answer the number of the request it answers", async () => {
+    const push = pushHandler();
+    const { hub, sessions, connect } = makeHub({ push });
+    await connect('device-1');
+    const one = sessions.get('device-1')!;
+    events(one).onPushQuery?.(7);
+    events(one).onPushUnsubscribe?.(undefined, 8);
+    events(one).onPushQuery?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const refs = one.offered
+      .filter((m) => m.t === 'pushStatus')
+      .map((m) => (m as { ref?: number }).ref);
+    expect(refs).toEqual([7, 8, undefined]);
+    hub.dispose();
+  });
+
+  it('logs an answer that could not be delivered, and answers the next one all the same', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const lines: string[] = [];
+      const push = pushHandler();
+      const { hub, sessions, connect } = makeHub({ push, log: (line) => lines.push(line) });
+      await connect('device-1');
+      const one = sessions.get('device-1')!;
+      // The first answer's send throws; the hub's delivery passes it on.
+      const deliver = (hub as unknown as { _deliver: (...a: unknown[]) => Promise<boolean> })._deliver;
+      let first = true;
+      (hub as unknown as { _deliver: (...a: unknown[]) => Promise<boolean> })._deliver = function (
+        this: unknown,
+        ...args: unknown[]
+      ) {
+        if (first) {
+          first = false;
+          return Promise.reject(new Error('the session broke'));
+        }
+        return deliver.apply(hub, args);
+      };
+      events(one).onPushQuery?.(1);
+      events(one).onPushQuery?.(2);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(unhandled).toEqual([]);
+      expect(lines.join('\n')).toMatch(/could not be sent/);
+      expect(one.offered.filter((m) => m.t === 'pushStatus').map((m) => (m as { ref?: number }).ref)).toEqual([2]);
+      hub.dispose();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('says push is unavailable when the window has no push', async () => {
     const { hub, sessions, connect } = makeHub();
     await connect('device-1');

@@ -149,6 +149,12 @@ describe('parseRemoteInnerMessage', () => {
       }).ok,
     ).toBe(true);
     expect(parseRemoteInnerMessage({ t: 'pushUnsubscribe', endpoint: 'https://x' }).ok).toBe(true);
+    // Without an endpoint: this phone's subscription, whichever it is.
+    expect(parseRemoteInnerMessage({ t: 'pushUnsubscribe' })).toEqual({
+      ok: true,
+      message: { t: 'pushUnsubscribe' },
+    });
+    expect(parseRemoteInnerMessage({ t: 'pushUnsubscribe', endpoint: 7 }).ok).toBe(false);
     expect(parseRemoteInnerMessage({ t: 'deviceRevoked' }).ok).toBe(true);
   });
 
@@ -161,6 +167,28 @@ describe('parseRemoteInnerMessage', () => {
     expect(
       parseRemoteInnerMessage({ t: 'pushSubscribe', subscription: {}, vapidPublicKey: 7 }).ok,
     ).toBe(false);
+  });
+
+  it("carries the phone's request numbers, and only whole ones", () => {
+    expect(parseRemoteInnerMessage({ t: 'pushQuery', ref: 3 })).toEqual({
+      ok: true,
+      message: { t: 'pushQuery', ref: 3 },
+    });
+    expect(parseRemoteInnerMessage({ t: 'pushUnsubscribe', ref: 4 })).toEqual({
+      ok: true,
+      message: { t: 'pushUnsubscribe', ref: 4 },
+    });
+    expect(
+      parseRemoteInnerMessage({ t: 'pushSubscribe', subscription: {}, vapidPublicKey: 'B', ref: 5 }),
+    ).toMatchObject({ ok: true, message: { ref: 5 } });
+    expect(parseRemoteInnerMessage({ t: 'pushStatus', subscribed: true, ref: 6 })).toEqual({
+      ok: true,
+      message: { t: 'pushStatus', ref: 6, subscribed: true },
+    });
+    for (const ref of [-1, 1.5, 'x', 2 ** 32]) {
+      expect(parseRemoteInnerMessage({ t: 'pushQuery', ref }).ok).toBe(false);
+      expect(parseRemoteInnerMessage({ t: 'pushStatus', subscribed: true, ref }).ok).toBe(false);
+    }
   });
 
   it('reads how push stands, field by field', () => {

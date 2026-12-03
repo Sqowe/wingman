@@ -290,6 +290,8 @@ export interface RemoteVisibility {
 /** The device subscribes to push notifications. */
 export interface RemotePushSubscribe {
   t: 'pushSubscribe';
+  /** The phone's own number for the request — echoed in the `pushStatus` that answers it. */
+  ref?: number;
   /** The browser's push subscription, verbatim (`PushSubscription.toJSON()`). */
   subscription: unknown;
   /**
@@ -300,11 +302,21 @@ export interface RemotePushSubscribe {
   vapidPublicKey: string;
 }
 
-/** The device unsubscribes from push notifications. */
+/**
+ * The device unsubscribes from push notifications.
+ *
+ * Without an endpoint, whatever subscription the host holds for this device
+ * goes — what the phone's **Turn off notifications** sends: the computer is
+ * the one record of whether a phone is notified, and turning off must not
+ * depend on which subscription the browser happens to hold. With one, only
+ * a subscription to that endpoint goes.
+ */
 export interface RemotePushUnsubscribe {
   t: 'pushUnsubscribe';
-  /** The push endpoint being removed. */
-  endpoint: string;
+  /** The phone's own number for the request — echoed in the answer. */
+  ref?: number;
+  /** The push endpoint being removed — absent for "this phone's, whichever". */
+  endpoint?: string;
 }
 
 /**
@@ -317,6 +329,8 @@ export interface RemotePushUnsubscribe {
  */
 export interface RemotePushQuery {
   t: 'pushQuery';
+  /** The phone's own number for the request — echoed in the answer. */
+  ref?: number;
 }
 
 /**
@@ -327,6 +341,11 @@ export interface RemotePushQuery {
  */
 export interface RemotePushStatus {
   t: 'pushStatus';
+  /**
+   * The number of the request this answers, when the request had one: the
+   * phone matches an answer to its own request by it, never by when it came.
+   */
+  ref?: number;
   /** The machine's VAPID public key, base64url — absent when push is unavailable. */
   publicKey?: string;
   /** Whether the host holds a subscription of this device, for that key. */
@@ -504,6 +523,12 @@ export type RemoteInnerParseResult =
   | { ok: false; reason: string };
 
 /** True for a plain object (not an array, not null). */
+/** A request number: absent, or a whole number from 0 to 2^31; null when it is neither. */
+function readRef(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  return isCount(value, 0, 0x7fffffff) ? value : null;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -663,19 +688,40 @@ export function parseRemoteInnerMessage(raw: unknown): RemoteInnerParseResult {
       if (!isShortString(raw['vapidPublicKey'], 128)) {
         return { ok: false, reason: 'pushSubscribe: invalid vapidPublicKey' };
       }
+      const subscribeRef = readRef(raw['ref']);
+      if (subscribeRef === null) return { ok: false, reason: 'pushSubscribe: invalid ref' };
       return {
         ok: true,
-        message: { t, subscription: raw['subscription'], vapidPublicKey: raw['vapidPublicKey'] },
+        message: {
+          t,
+          subscription: raw['subscription'],
+          vapidPublicKey: raw['vapidPublicKey'],
+          ...(subscribeRef !== undefined ? { ref: subscribeRef } : {}),
+        },
       };
 
-    case 'pushUnsubscribe':
-      if (!isShortString(raw['endpoint'], 2048)) {
+    case 'pushUnsubscribe': {
+      const endpoint = raw['endpoint'];
+      if (endpoint !== undefined && !isShortString(endpoint, 2048)) {
         return { ok: false, reason: 'pushUnsubscribe: invalid endpoint' };
       }
-      return { ok: true, message: { t, endpoint: raw['endpoint'] } };
+      const unsubscribeRef = readRef(raw['ref']);
+      if (unsubscribeRef === null) return { ok: false, reason: 'pushUnsubscribe: invalid ref' };
+      return {
+        ok: true,
+        message: {
+          t,
+          ...(endpoint !== undefined ? { endpoint } : {}),
+          ...(unsubscribeRef !== undefined ? { ref: unsubscribeRef } : {}),
+        },
+      };
+    }
 
-    case 'pushQuery':
-      return { ok: true, message: { t } };
+    case 'pushQuery': {
+      const queryRef = readRef(raw['ref']);
+      if (queryRef === null) return { ok: false, reason: 'pushQuery: invalid ref' };
+      return { ok: true, message: queryRef !== undefined ? { t, ref: queryRef } : { t } };
+    }
 
     case 'pushStatus': {
       if (typeof raw['subscribed'] !== 'boolean') {
@@ -689,10 +735,13 @@ export function parseRemoteInnerMessage(raw: unknown): RemoteInnerParseResult {
       if (problem !== undefined && (typeof problem !== 'string' || !PUSH_PROBLEMS.has(problem))) {
         return { ok: false, reason: 'pushStatus: invalid problem' };
       }
+      const statusRef = readRef(raw['ref']);
+      if (statusRef === null) return { ok: false, reason: 'pushStatus: invalid ref' };
       return {
         ok: true,
         message: {
           t,
+          ...(statusRef !== undefined ? { ref: statusRef } : {}),
           subscribed: raw['subscribed'],
           ...(publicKey !== undefined ? { publicKey } : {}),
           ...(problem !== undefined ? { problem: problem as RemotePushProblem } : {}),

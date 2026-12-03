@@ -11,6 +11,10 @@
  *
  * Opening another window starts the page again on it (`loader-api.ts`):
  * the page is then that window's from the start, its UI included.
+ *
+ * The list of windows also holds the phone's notifications (`push.ts`,
+ * §9): one switch for the computer, not one per window — the computer's
+ * windows share the phone's subscription.
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -18,22 +22,30 @@ import type { DeviceClientState, RoomInfo } from '@shared/remote-device-client';
 import App from '../App';
 import { loaderApi, type WingmanLoaderApi } from './loader-api';
 import { onQuestionsChanged, openQuestions } from './remoteApi';
+import { PushController, type PushPlatform, type PushView } from './push';
 import './remote.css';
 
-export function RemoteApp() {
+export function RemoteApp({ pushPlatform }: { pushPlatform?: PushPlatform } = {}) {
   const loader = useMemo(() => loaderApi(), []);
   if (!loader) {
     return <p className="phone-missing">This page runs inside the Wingman page of your relay.</p>;
   }
-  return <PhoneFrame loader={loader} />;
+  return <PhoneFrame loader={loader} pushPlatform={pushPlatform} />;
 }
 
-function PhoneFrame({ loader }: { loader: WingmanLoaderApi }) {
+function PhoneFrame({
+  loader,
+  pushPlatform,
+}: {
+  loader: WingmanLoaderApi;
+  pushPlatform?: PushPlatform;
+}) {
   const [rooms, setRooms] = useState<readonly RoomInfo[]>(() => loader.rooms());
   const [connection, setConnection] = useState<DeviceClientState>(() => loader.connection());
   const [questions, setQuestions] = useState<ReadonlyMap<string, number>>(() => openQuestions());
   const [listOpen, setListOpen] = useState(false);
   const open = loader.openRoomId();
+  const push = usePush(loader, pushPlatform);
 
   useEffect(() => {
     const stopRooms = loader.onRooms((next) => setRooms(next.slice()));
@@ -113,6 +125,7 @@ function PhoneFrame({ loader }: { loader: WingmanLoaderApi }) {
               if (room === open) setListOpen(false);
               else loader.openRoom(room);
             }}
+            push={push}
             onForget={() => {
               if (
                 window.confirm(
@@ -127,6 +140,25 @@ function PhoneFrame({ loader }: { loader: WingmanLoaderApi }) {
       </main>
     </div>
   );
+}
+
+/** The phone's notifications: the controller, and what it shows. */
+function usePush(
+  loader: WingmanLoaderApi,
+  platform: PushPlatform | undefined,
+): { view: PushView; controller: PushController } {
+  const controller = useMemo(() => new PushController(loader, platform), [loader, platform]);
+  const [view, setView] = useState<PushView>(() => controller.view());
+  useEffect(() => {
+    const stop = controller.onChange(() => setView(controller.view()));
+    controller.start();
+    setView(controller.view());
+    return () => {
+      stop();
+      controller.stop();
+    };
+  }, [controller]);
+  return { view, controller };
 }
 
 /** The connection, in a word. */
@@ -154,12 +186,14 @@ export function RoomList({
   rooms,
   open,
   questions,
+  push,
   onOpen,
   onForget,
 }: {
   rooms: readonly RoomInfo[];
   open: string | undefined;
   questions: ReadonlyMap<string, number>;
+  push?: { view: PushView; controller: PushController };
   onOpen: (room: string) => void;
   onForget: () => void;
 }) {
@@ -207,9 +241,96 @@ export function RoomList({
           })}
         </ul>
       )}
+      {push && <PushSection view={push.view} controller={push.controller} />}
       <button type="button" className="phone-forget" onClick={onForget}>
         Forget this computer
       </button>
+    </section>
+  );
+}
+
+/**
+ * Notifications, for this phone and this computer.
+ *
+ * What a notification says is said too: the window and that it needs an
+ * answer or finished — never the question or the command (§9).
+ */
+export function PushSection({ view, controller }: { view: PushView; controller: PushController }) {
+  let body: JSX.Element;
+  switch (view.kind) {
+    case 'checking':
+      body = <p className="phone-push__text">Checking notifications…</p>;
+      break;
+    case 'needs-home-screen':
+      body = (
+        <p className="phone-push__text">
+          On an iPhone, notifications reach only the Home Screen app. Tap Share, then Add to Home
+          Screen, and pair the phone in the app.
+        </p>
+      );
+      break;
+    case 'unsupported':
+      body = <p className="phone-push__text">This browser cannot show notifications.</p>;
+      break;
+    case 'blocked':
+      body = (
+        <p className="phone-push__text">
+          Notifications are blocked for this page. Allow them in the phone&apos;s settings.
+        </p>
+      );
+      break;
+    case 'unavailable':
+      body = <p className="phone-push__text">{view.message}</p>;
+      break;
+    case 'busy':
+      body = (
+        <button type="button" className="phone-push__button" disabled>
+          Just a moment…
+        </button>
+      );
+      break;
+    case 'on':
+      body = (
+        <>
+          <p className="phone-push__text">
+            On. While you are away from VS Code, this phone is told when the agent needs an
+            answer, and when it finishes unless VS Code is set not to.
+          </p>
+          {view.message && <p className="phone-push__text" role="alert">{view.message}</p>}
+          <button
+            type="button"
+            className="phone-push__button phone-push__button--secondary"
+            onClick={() => void controller.turnOff()}
+          >
+            Turn off notifications
+          </button>
+        </>
+      );
+      break;
+    case 'off':
+      body = (
+        <>
+          <p className="phone-push__text">
+            Be told when the agent needs an answer. A notification names the window, never what
+            the agent asks.
+          </p>
+          {view.message && <p className="phone-push__text" role="alert">{view.message}</p>}
+          <button
+            type="button"
+            className="phone-push__button"
+            // The tap is what lets the browser ask: nothing waits before it.
+            onClick={() => void controller.turnOn()}
+          >
+            Turn on notifications
+          </button>
+        </>
+      );
+      break;
+  }
+  return (
+    <section className="phone-push" aria-label="Notifications">
+      <h2 className="phone-push__title">Notifications</h2>
+      {body}
     </section>
   );
 }

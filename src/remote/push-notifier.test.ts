@@ -114,6 +114,14 @@ describe('PushNotifier — the phone asks', () => {
     });
   });
 
+  it("unsubscribes the phone's subscription, whichever it is, when no endpoint is named", async () => {
+    const { notifier, store } = setup();
+    const { publicKey } = await store.vapidKeys();
+    await notifier.subscribe('phone-1', subscription('https://fcm.googleapis.com/fcm/send/a'), publicKey);
+    expect((await notifier.unsubscribe('phone-1')).subscribed).toBe(false);
+    expect(await store.hasSubscription('phone-1')).toBe(false);
+  });
+
   it('unsubscribes the endpoint it is told', async () => {
     const { notifier, store } = setup();
     const { publicKey } = await store.vapidKeys();
