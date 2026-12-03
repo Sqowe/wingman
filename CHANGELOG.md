@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-03
+
 ### Added — Remote Control commands in the Chat menu
 
 All five Remote Control commands are now available from the Chat view's `⋯` menu as well as the
@@ -1023,7 +1025,8 @@ diff editor.
   the `sqoweWingman.piExecutablePath` setting or automatic detection from `PATH`
   and common install locations.
 
-[Unreleased]: https://github.com/sqowe/wingman/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/sqowe/wingman/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/sqowe/wingman/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/sqowe/wingman/compare/v0.5.1...v0.5.2
 [0.4.6]: https://github.com/sqowe/wingman/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/sqowe/wingman/compare/v0.4.4...v0.4.5
