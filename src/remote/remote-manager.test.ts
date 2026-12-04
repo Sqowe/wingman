@@ -17,6 +17,7 @@ vi.mock('vscode', async () => import('../__mocks__/vscode'));
 import * as vscode from 'vscode';
 import type { SecretStorage } from 'vscode';
 import { FORGET_PAIRED_DEVICES, RemoteManager, REMOTE_TOKEN_SECRET_KEY } from './remote-manager';
+import { REMOTE_STATE_CONTEXT_KEY } from './remote-session';
 import type { PairingCodeMessage } from '../shared/messages';
 import { WebSocket } from 'ws';
 import { createECDH, randomBytes as nodeRandomBytes, webcrypto } from 'node:crypto';
@@ -404,6 +405,46 @@ describe('RemoteManager — recovering from a failure', () => {
     expect(manager.state).toBe('error');
     expect(manager.stop()).toBe(true);
     expect(manager.state).toBe('off');
+    manager.dispose();
+  }, 20_000);
+});
+
+describe('RemoteManager — the state the menus follow', () => {
+  /** The values published to the state key, in order. */
+  function published(spy: { mock: { calls: unknown[][] } }): unknown[] {
+    return spy.mock.calls
+      .filter((call) => call[0] === 'setContext' && call[1] === REMOTE_STATE_CONTEXT_KEY)
+      .map((call) => call[2]);
+  }
+
+  it('publishes off, connecting, online and off again for a start and a stop', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const exec = vi.spyOn(vscode.commands, 'executeCommand');
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: makeSecrets({ 'sqoweWingman.remote.relayToken': TOKEN }),
+    });
+    expect(published(exec)).toEqual(['off']);
+    await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }));
+    await waitUntil(() => manager.state === 'online', 'the session to come online');
+    manager.stop();
+    expect(published(exec)).toEqual(['off', 'connecting', 'online', 'off']);
+    manager.dispose();
+  }, 20_000);
+
+  it('publishes error for a session that failed, and off once it is stopped', async () => {
+    relay = await MockRelay.start({ token: TOKEN });
+    const exec = vi.spyOn(vscode.commands, 'executeCommand');
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: makeSecrets({ 'sqoweWingman.remote.relayToken': 'the-wrong-token' }),
+    });
+    await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }));
+    await waitUntil(() => manager.state === 'error', 'the session to fail');
+    // Start stays active to retry, and Stop to clear the failure.
+    expect(published(exec).at(-1)).toBe('error');
+    manager.stop();
+    expect(published(exec).at(-1)).toBe('off');
     manager.dispose();
   }, 20_000);
 });

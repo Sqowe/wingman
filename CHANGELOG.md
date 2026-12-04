@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Remote Control commands follow whether Remote Control is running.** In the Chat view's `⋯`
+  menu, **Start Remote Control** is inactive while Remote Control runs in the window, and **Stop
+  Remote Control** and **Pair a Phone** are inactive while it does not. After a failure (a
+  refused token, say) Start stays active to try again and Stop to clear the failure. **Set Remote
+  Relay Token…** and **Manage Remote Devices** are always active. In the Command Palette an
+  inactive command is left out of the list.
+
 ## [0.5.4] - 2026-12-04
 
 ### Fixed

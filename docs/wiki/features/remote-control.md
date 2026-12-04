@@ -183,6 +183,7 @@ becomes visible; this does not unpair the phone.
 | What you see | What to do |
 | --- | --- |
 | No Remote Control commands in the Command Palette or Chat `⋯` menu | Turn on `sqoweWingman.remote.enabled` in **User** settings first. |
+| **Pair a Phone** is greyed out | Run **Start Remote Control** first; pairing needs a running connection. |
 | Start succeeds but there is no QR code | Run **Sqowe Wingman: Pair a Phone**; Start only opens the connection. |
 | The code expired, was used, or the relay connection dropped | Run **Pair a Phone** again and use the new code. |
 | The phone says to update the relay | Update your self-hosted relay and its loader to a version your extension supports. |
@@ -196,7 +197,10 @@ becomes visible; this does not unpair the phone.
 ## Commands & settings
 
 Remote Control commands are hidden from the Command Palette and Chat `⋯` menu while the master
-switch is off.
+switch is off. **Start Remote Control** is inactive while Remote Control is running in the window;
+**Stop Remote Control** and **Pair a Phone** are inactive while it is not. After an error, Start
+and Stop are both active: Start tries again, Stop clears the error. **Set Remote Relay Token…** and
+**Manage Remote Devices** are always available.
 
 | Command | How to run |
 | --- | --- |

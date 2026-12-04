@@ -5,15 +5,19 @@
  * the feature switched off there is nothing to say, and a permanent item
  * would be noise in every window.
  *
- * The device count and the click handler arrive with the pairing stage; until
- * then the item states the connection's state and nothing more.
+ * The item also publishes the state it shows as the context key
+ * {@link REMOTE_STATE_CONTEXT_KEY}, so that the commands' `enablement` clauses
+ * in `package.json` follow what the user sees: Start is inactive while Remote
+ * Control runs, Stop and Pair a Phone while it does not (design doc §15.20).
  */
 
 import * as vscode from 'vscode';
-import type { RemoteSessionState } from './remote-session';
+import { REMOTE_STATE_CONTEXT_KEY, type RemoteSessionState } from './remote-session';
 
 export class RemoteStatusBar implements vscode.Disposable {
   private readonly _item: vscode.StatusBarItem;
+  /** The state last published to the context key — published once per change. */
+  private _published?: RemoteSessionState;
 
   constructor() {
     this._item = vscode.window.createStatusBarItem(
@@ -29,6 +33,8 @@ export class RemoteStatusBar implements vscode.Disposable {
     // the paired phones are listed and revoked.
     this._item.command = 'sqoweWingman.remoteDevices';
     this._item.hide();
+    // The menus are right from the first moment: Remote Control is off.
+    this._publish('off');
   }
 
   /**
@@ -37,6 +43,7 @@ export class RemoteStatusBar implements vscode.Disposable {
    * `off` hides the item — there is nothing to report.
    */
   public update(state: RemoteSessionState, detail?: string, connected = 0): void {
+    this._publish(state);
     if (state === 'off') {
       this._item.hide();
       return;
@@ -68,5 +75,17 @@ export class RemoteStatusBar implements vscode.Disposable {
 
   public dispose(): void {
     this._item.dispose();
+  }
+
+  /**
+   * Publish the state for the commands' `enablement` clauses.
+   *
+   * Only a change is published: the item is updated on every phone that
+   * connects or leaves, and the menus care only about the state.
+   */
+  private _publish(state: RemoteSessionState): void {
+    if (this._published === state) return;
+    this._published = state;
+    void vscode.commands.executeCommand('setContext', REMOTE_STATE_CONTEXT_KEY, state);
   }
 }

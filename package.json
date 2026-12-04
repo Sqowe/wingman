@@ -176,12 +176,14 @@
       {
         "command": "sqoweWingman.remoteStart",
         "category": "Sqowe Wingman",
-        "title": "Start Remote Control"
+        "title": "Start Remote Control",
+        "enablement": "sqoweWingman.remote.state != connecting && sqoweWingman.remote.state != online"
       },
       {
         "command": "sqoweWingman.remoteStop",
         "category": "Sqowe Wingman",
-        "title": "Stop Remote Control"
+        "title": "Stop Remote Control",
+        "enablement": "sqoweWingman.remote.state == connecting || sqoweWingman.remote.state == online || sqoweWingman.remote.state == error"
       },
       {
         "command": "sqoweWingman.remoteSetToken",
@@ -191,7 +193,8 @@
       {
         "command": "sqoweWingman.remotePair",
         "category": "Sqowe Wingman",
-        "title": "Pair a Phone"
+        "title": "Pair a Phone",
+        "enablement": "sqoweWingman.remote.state == connecting || sqoweWingman.remote.state == online"
       },
       {
         "command": "sqoweWingman.remoteDevices",

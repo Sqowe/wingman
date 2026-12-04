@@ -40,6 +40,16 @@ export type RemoteSessionState =
   | 'error';
 
 /**
+ * The context key that holds the window's {@link RemoteSessionState}.
+ *
+ * Published by the status-bar item and read by the `enablement` clauses of
+ * the Remote Control commands in `package.json` (design doc §15.20). It lives
+ * here, beside the states it holds, so that tests of the manifest can read it
+ * without loading the `vscode` module.
+ */
+export const REMOTE_STATE_CONTEXT_KEY = 'sqoweWingman.remote.state';
+
+/**
  * A failure that ends the session.
  *
  * None of these is retried: each one needs the user (or the operator of the
