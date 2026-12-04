@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The phone's composer is laid out the same way as the one in VS Code.** On the phone, Send,
+  Stop and the "Agent is working…" indicator sat at the left edge, because the only thing that
+  pushed them right in VS Code was the 📎 button, which the phone did not show. The phone now
+  shows the 📎 button too, always off. A tap explains that images cannot be sent from the phone.
+  The toolbar also keeps its controls at the right edge on its own.
+
 ## [0.5.3] - 2026-12-03
 
 ### Added — Remote Control commands in the Chat menu

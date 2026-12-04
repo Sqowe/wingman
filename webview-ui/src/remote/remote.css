@@ -268,3 +268,9 @@ body {
 .phone .composer__abort {
   min-height: 40px;
 }
+
+/* The paperclip is always off on the phone, but a tap explains why. */
+.phone .composer__attach {
+  width: 40px;
+  height: 40px;
+}

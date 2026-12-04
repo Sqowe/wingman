@@ -901,7 +901,8 @@ export function Composer({
 
       <div className="composer__row">
         {/* Hidden file input — triggered by the attach button. Not on the
-            phone: images from the phone are not in v1 (design doc §14). */}
+            phone: images from the phone are not in v1 (design doc §14), so
+            the button there is always off and never opens a picker. */}
         {!__WINGMAN_REMOTE__ && (
           <input
             ref={fileRef}
@@ -942,45 +943,44 @@ export function Composer({
           />
 
           <div className="composer__toolbar">
-            {!__WINGMAN_REMOTE__ && (
-              <button
-                type="button"
-                className={'composer__attach' + (!supportsImages ? ' composer__attach--off' : '')}
-                // Truly disable only when pi is unavailable. For a text-only
-                // model use aria-disabled (not `disabled`) so the button stays
-                // hoverable and its `title` tooltip still appears.
-                disabled={disabled}
-                aria-disabled={!supportsImages}
-                title={
-                  supportsImages
-                    ? 'Attach image'
-                    : `${modelName ?? 'This model'} doesn't accept images`
+            {/* Shown on both surfaces, so the toolbar is laid out the same.
+                On the phone it is always off (supportsImages is false there)
+                and a tap explains why — images from the phone are not in v1
+                (design doc §14). */}
+            <button
+              type="button"
+              className={'composer__attach' + (!supportsImages ? ' composer__attach--off' : '')}
+              // Truly disable only when pi is unavailable. When images cannot
+              // be attached use aria-disabled (not `disabled`) so the button
+              // stays hoverable and tappable, and its `title` tooltip and the
+              // explaining note still appear.
+              disabled={disabled}
+              aria-disabled={!supportsImages}
+              title={supportsImages ? 'Attach image' : noImagesNote(modelName)}
+              aria-label="Attach image"
+              onClick={() => {
+                if (disabled) return;
+                if (!supportsImages) {
+                  showImageNote(noImagesNote(modelName));
+                  return;
                 }
-                aria-label="Attach image"
-                onClick={() => {
-                  if (disabled) return;
-                  if (!supportsImages) {
-                    showImageNote(`${modelName ?? 'This model'} doesn't accept images.`);
-                    return;
-                  }
-                  fileRef.current?.click();
-                }}
+                fileRef.current?.click();
+              }}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
               >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-                </svg>
-              </button>
-            )}
+                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+              </svg>
+            </button>
 
             {isStreaming && (
               <div className="composer__working" role="status" aria-live="polite">

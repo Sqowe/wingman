@@ -167,7 +167,7 @@ The phone deliberately cannot:
 - create, switch, resume, fork, or clone sessions;
 - make project-trust decisions or choose workspace folders;
 - open files, folders, or native diffs on the computer;
-- attach images to prompts; or
+- attach images to prompts (the 📎 button on the phone is dimmed; tapping it says so); or
 - start work while VS Code is closed.
 
 Your computer must be awake and the VS Code window must remain open. If it sleeps or Remote
