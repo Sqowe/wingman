@@ -26,13 +26,20 @@
  * `submitQuestionSelection` / `submitQuestionText`); this component only
  * decides *when* to call them.
  *
+ * Two more kinds come from questions VS Code shows in its own dialogs, which
+ * reach the phones as cards (docs/design/remote-control.md §7): `confirm`, a
+ * Yes or No, and `editor`, a multi-line field that starts with the sender's
+ * text. Such a question is exact text (`plainText`), never markdown: a
+ * permission prompt shows the command it asks about, and a `*` or a `_` in it
+ * must stay what it is.
+ *
  * pi is blocked while `status === 'open'`, so the card must always offer a way
  * out: every state has either an answer control or a Dismiss.
  */
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import type { QuestionCardItem } from '../store';
-import { useChatStore } from '../store';
-import type { UiDialogOption } from '../../../src/shared/messages';
+import { acceptsEmptyText, answerLimitOf, useChatStore } from '../store';
+import type { UiDialogAnswerValue, UiDialogOption } from '../../../src/shared/messages';
 import { parseMultiSelectReply } from '../../../src/shared/dialog-options';
 import { MemoMarkdown } from './Markdown';
 
@@ -45,7 +52,31 @@ const WITHDRAWN_LABELS: Record<NonNullable<QuestionCardItem['withdrawnReason']>,
   timeout: 'This question expired before it was answered.',
   sessionReset: 'This question was cancelled when the session was replaced.',
   agentStopped: 'This question was cancelled because the agent stopped.',
+  answeredElsewhere: 'This question was answered on your phone.',
+  alreadyAnswered: 'This question had already been answered on your phone — your answer was not used.',
 };
+
+/**
+ * The note for a card the host took back, in the words of the surface that
+ * shows it.
+ *
+ * "Answered elsewhere" is another surface, and the phone runs this same app
+ * (design doc §15.13): in VS Code it was a phone; on a phone it was VS Code
+ * or another paired phone — the host does not say which.
+ */
+export function withdrawnLabel(
+  reason: NonNullable<QuestionCardItem['withdrawnReason']>,
+  onPhone: boolean = __WINGMAN_REMOTE__,
+  dismissed: boolean = false,
+): string {
+  if (reason !== 'answeredElsewhere' && reason !== 'alreadyAnswered') return WITHDRAWN_LABELS[reason];
+  // In VS Code it was a phone; on a phone it was VS Code or another phone.
+  const where = onPhone ? 'in VS Code or on another phone' : 'on your phone';
+  const what = dismissed ? 'dismissed' : 'answered';
+  return reason === 'answeredElsewhere'
+    ? `This question was ${what} ${where}.`
+    : `This question had already been ${what} ${where} — your answer was not used.`;
+}
 
 /**
  * Memoized on `item`: MessageList's memoized `Row` receives the whole `items`
@@ -63,6 +94,7 @@ export const QuestionCard = React.memo(function QuestionCard({ item }: Props) {
   const dismissQuestionCard = useChatStore((s) => s.dismissQuestionCard);
   const toggleQuestionOption = useChatStore((s) => s.toggleQuestionOption);
   const setQuestionCardExpanded = useChatStore((s) => s.setQuestionCardExpanded);
+  const answerQuestionConfirm = useChatStore((s) => s.answerQuestionConfirm);
 
   const isOpen = item.status === 'open';
 
@@ -77,16 +109,24 @@ export const QuestionCard = React.memo(function QuestionCard({ item }: Props) {
     >
       <div className="question-card__head">
         {item.header && <span className="question-card__chip">{item.header}</span>}
+        {isOpen && item.expiresAt !== undefined && <Countdown expiresAt={item.expiresAt} />}
         {!isOpen && <StatusBadge item={item} />}
       </div>
 
       <div className="question-card__question">
-        <MemoMarkdown text={item.question} />
+        {item.plainText ? <PlainQuestion text={item.question} /> : <MemoMarkdown text={item.question} />}
       </div>
 
       {item.status === 'withdrawn' && item.withdrawnReason && (
         <p className="question-card__note" role="status">
-          {WITHDRAWN_LABELS[item.withdrawnReason]}
+          {withdrawnLabel(item.withdrawnReason, __WINGMAN_REMOTE__, item.outcome?.cancelled === true)}
+        </p>
+      )}
+
+      {isOpen && item.notSent && (
+        <p className="question-card__note question-card__note--error" role="alert">
+          Your answer was not sent — the phone is not connected to the computer. Answer again when
+          it is back.
         </p>
       )}
 
@@ -97,6 +137,15 @@ export const QuestionCard = React.memo(function QuestionCard({ item }: Props) {
             onToggle={(index) => toggleQuestionOption(item.id, index)}
             onDraft={(text) => setQuestionDraft(item.id, text)}
             onSubmit={() => submitQuestionSelection(item.id)}
+            onDismiss={() => dismissQuestionCard(item.id)}
+          />
+        ) : item.kind === 'confirm' ? (
+          <ConfirmBody onAnswer={(confirmed) => answerQuestionConfirm(item.id, confirmed)} />
+        ) : item.kind === 'editor' ? (
+          <EditorBody
+            item={item}
+            onDraft={(text) => setQuestionDraft(item.id, text)}
+            onSubmit={(text) => submitQuestionText(item.id, text)}
             onDismiss={() => dismissQuestionCard(item.id)}
           />
         ) : item.kind === 'text' ? (
@@ -284,8 +333,9 @@ function TextBody({
   const text = item.draft ?? '';
   // A blank answer is not an answer: the sender behind a "Type something." row
   // reads an empty reply as "go back to the options" and re-asks the question,
-  // so Submit stays disabled until there is something to send.
-  const canSubmit = text.trim().length > 0;
+  // so Submit stays disabled until there is something to send. A plain input
+  // takes an empty answer, as VS Code's own input box does.
+  const canSubmit = acceptsEmptyText(item) || text.trim().length > 0;
 
   return (
     <>
@@ -296,7 +346,9 @@ function TextBody({
         className="question-card__input"
         value={text}
         onChange={(event) => onDraft(event.target.value)}
-        placeholder="Type your answer…"
+        placeholder={item.placeholder || 'Type your answer…'}
+        // The host takes no longer answer.
+        maxLength={answerLimitOf(item)}
         rows={3}
         aria-label="Your answer"
         title="Enter sends the answer, Shift+Enter starts a new line"
@@ -321,7 +373,11 @@ function TextBody({
       )}
       <CardActions
         onDismiss={onDismiss}
-        dismissTitle="Cancel — the extension decides what happens next; rpiv returns to the options"
+        dismissTitle={
+          item.plainText
+            ? 'Decline to answer — the extension decides what happens next'
+            : 'Cancel — the extension decides what happens next; rpiv returns to the options'
+        }
       >
         <button
           type="button"
@@ -329,6 +385,87 @@ function TextBody({
           onClick={() => onSubmit(text)}
           disabled={!canSubmit}
           title={canSubmit ? undefined : 'Type an answer first'}
+        >
+          Submit
+        </button>
+      </CardActions>
+    </>
+  );
+}
+
+// ─── Open: Yes or No ─────────────────────────────────────────────────────────
+
+/**
+ * A `confirm`: Yes or No. The two answers are the controls — there is nothing
+ * else to decline with; No is pi's own "not confirmed".
+ */
+function ConfirmBody({ onAnswer }: { onAnswer: (confirmed: boolean) => void }) {
+  return (
+    <div className="question-card__actions">
+      <button type="button" className="question-card__submit" onClick={() => onAnswer(true)}>
+        Yes
+      </button>
+      <button type="button" className="question-card__submit" onClick={() => onAnswer(false)}>
+        No
+      </button>
+    </div>
+  );
+}
+
+// ─── Open: a text to edit ────────────────────────────────────────────────────
+
+/**
+ * An `editor`: a multi-line field that starts with the sender's text, sent
+ * back whole when the user submits it — an empty text included, as VS Code's
+ * own editor would.
+ *
+ * Enter is a new line here, not Submit: the text is many lines by nature.
+ * Ctrl+Enter (or Cmd+Enter) submits. A text longer than the host takes cannot
+ * be submitted, and the card says so rather than send what would be refused.
+ */
+function EditorBody({
+  item,
+  onDraft,
+  onSubmit,
+  onDismiss,
+}: {
+  item: QuestionCardItem;
+  onDraft: (text: string) => void;
+  onSubmit: (text: string) => void;
+  onDismiss: () => void;
+}) {
+  const text = item.draft ?? '';
+  const limit = answerLimitOf(item);
+  const tooLong = text.length > limit;
+  return (
+    <>
+      <textarea
+        className="question-card__input question-card__input--editor"
+        value={text}
+        onChange={(event) => onDraft(event.target.value)}
+        rows={8}
+        spellCheck={false}
+        aria-label="The text to edit"
+        title="Ctrl+Enter or Cmd+Enter sends the text"
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+          event.preventDefault();
+          if (!tooLong) onSubmit(text);
+        }}
+      />
+      {tooLong && (
+        <p className="question-card__note question-card__note--error" role="alert">
+          This text is longer than {limit.toLocaleString('en-US')} characters — more than can be sent from
+          here. Shorten it, or answer at the computer.
+        </p>
+      )}
+      <CardActions onDismiss={onDismiss} dismissTitle="Cancel — the extension decides what happens next">
+        <button
+          type="button"
+          className="question-card__submit"
+          onClick={() => onSubmit(text)}
+          disabled={tooLong}
         >
           Submit
         </button>
@@ -390,6 +527,9 @@ function ReferenceOptions({
  * row, with a chevron to reveal the rest. Keeping the full list expanded costs a
  * lot of vertical space in a narrow side panel; dropping the question entirely
  * would leave an answer with no context.
+ *
+ * A card answered on another surface shows that answer the same way — the
+ * answer that counts, which the host sent with the withdrawal.
  */
 function SettledBody({
   item,
@@ -398,16 +538,22 @@ function SettledBody({
   item: QuestionCardItem;
   onToggleExpanded: () => void;
 }) {
-  const chosen = chosenOptions(item);
+  const recorded = recordedAnswer(item);
+  const value = recorded?.value;
+  const chosen = chosenOptions(item, value);
   const hasMore = item.options.length > chosen.length;
   // A free-text card has no chosen *option* — what it records is the answer
   // the user wrote, and its option list is reference rather than a choice, so
-  // the toggle reads differently there.
-  const isText = item.kind === 'text';
+  // the toggle reads differently there. An editor records its text too.
+  const isText = item.kind === 'text' || item.kind === 'editor';
   // A multiple choice may carry the user's own text after the indices.
-  const ownText = item.kind === 'multiSelect' && item.status === 'answered' && item.answer !== undefined
-    ? parseMultiSelectReply(item.answer).text
+  const ownText = item.kind === 'multiSelect' && value !== undefined
+    ? parseMultiSelectReply(value).text
     : undefined;
+  // A single choice whose answer is none of the options — a record cut short,
+  // say — shows the answer as it is.
+  const unmatched = item.kind === 'select' && value !== undefined && value !== '' && chosen.length === 0;
+  const isChoice = item.kind === 'select' || item.kind === 'multiSelect';
 
   return (
     <>
@@ -416,19 +562,32 @@ function SettledBody({
           {chosen.map((option, i) => (
             <li key={option.raw + i} className="question-card__option question-card__option--chosen">
               <span className="question-card__tick" aria-hidden="true">✓</span>
-              <OptionLabel option={option} fallbackNumber={option.index ?? i + 1} />
+              <OptionLabel option={option} fallbackNumber={positionOf(item, option)} />
             </li>
           ))}
         </ul>
       )}
 
-      {isText && item.answer !== undefined && (
-        <div className="question-card__answer-text">{item.answer}</div>
+      {recorded?.confirmed !== undefined && (
+        <ul className="question-card__options" role="list">
+          <li className="question-card__option question-card__option--chosen">
+            <span className="question-card__tick" aria-hidden="true">✓</span>
+            <span className="question-card__option-text">
+              <span className="question-card__option-headline">{recorded.confirmed ? 'Yes' : 'No'}</span>
+            </span>
+          </li>
+        </ul>
       )}
+
+      {(isText || unmatched) && value !== undefined && value !== '' && (
+        <div className="question-card__answer-text">{value}</div>
+      )}
+
+      {isText && value === '' && <p className="question-card__note">An empty answer was sent.</p>}
 
       {ownText !== undefined && <div className="question-card__answer-text">{ownText}</div>}
 
-      {item.status === 'answered' && chosen.length === 0 && !isText && ownText === undefined && (
+      {isChoice && value !== undefined && chosen.length === 0 && !unmatched && ownText === undefined && (
         <p className="question-card__note">No options were selected.</p>
       )}
 
@@ -438,7 +597,7 @@ function SettledBody({
             .filter((o) => !chosen.includes(o))
             .map((option, i) => (
               <li key={option.raw + i} className="question-card__option question-card__option--muted">
-                <OptionLabel option={option} fallbackNumber={option.index ?? i + 1} />
+                <OptionLabel option={option} fallbackNumber={positionOf(item, option)} />
               </li>
             ))}
         </ul>
@@ -468,21 +627,44 @@ function SettledBody({
 }
 
 /**
- * The options the user picked, resolved from the recorded answer.
+ * The answer a settled card records: its own, when this surface answered;
+ * the one that counts, when another surface did (`outcome`). A dismissal
+ * records nothing to show — the badge and the note say it.
+ */
+function recordedAnswer(item: QuestionCardItem): UiDialogAnswerValue | undefined {
+  if (item.status === 'answered') {
+    if (item.kind === 'confirm') return item.confirmed !== undefined ? { confirmed: item.confirmed } : undefined;
+    return item.answer !== undefined ? { value: item.answer } : undefined;
+  }
+  if (item.status === 'withdrawn' && item.outcome && item.outcome.cancelled !== true) return item.outcome;
+  return undefined;
+}
+
+/**
+ * The number an option is shown with when its sender gave it none — its place
+ * among all the options, as the open card numbered it, not among the rows a
+ * settled card happens to show.
+ */
+function positionOf(item: QuestionCardItem, option: UiDialogOption): number {
+  return option.index ?? item.options.indexOf(option) + 1;
+}
+
+/**
+ * The options that were picked, resolved from the recorded answer.
  *
  * Derived rather than stored: the answer string is what went to pi, and deriving
  * the display from it keeps the record honest — it cannot drift from what was
  * actually sent.
  */
-function chosenOptions(item: QuestionCardItem): UiDialogOption[] {
-  if (item.status !== 'answered' || item.answer === undefined) return [];
+function chosenOptions(item: QuestionCardItem, value: string | undefined): UiDialogOption[] {
+  if (value === undefined) return [];
   if (item.kind === 'select') {
-    return item.options.filter((o) => o.raw === item.answer);
+    return item.options.filter((o) => o.raw === value);
   }
-  // A free-text card records the answer the user wrote, not a picked option.
-  if (item.kind === 'text') return [];
+  // A written answer records text, not a picked option; a confirm, Yes or No.
+  if (item.kind !== 'multiSelect') return [];
   // multiSelect: comma-separated indices, own text (if any) after the separator.
-  const picked = new Set(parseMultiSelectReply(item.answer).indices);
+  const picked = new Set(parseMultiSelectReply(value).indices);
   return item.options.filter((o) => o.index !== undefined && picked.has(o.index));
 }
 
@@ -492,8 +674,109 @@ function StatusBadge({ item }: { item: QuestionCardItem }) {
   const label =
     item.status === 'answered' ? 'Answered'
     : item.status === 'dismissed' ? 'Dismissed'
+    // Taken back because another surface settled it: it was answered.
+    : item.outcome !== undefined ? (item.outcome.cancelled === true ? 'Dismissed' : 'Answered')
     : 'Expired';
   return <span className={`question-card__badge question-card__badge--${item.status}`}>{label}</span>;
+}
+
+/**
+ * A question that is exact text — one VS Code shows in its own dialog
+ * (docs/design/remote-control.md §15.16).
+ *
+ * Nothing in it is markdown: a `*` or a `_` in a command stays what it is,
+ * and its spacing is kept. Lines indented by two spaces or more are shown as
+ * code, in a fixed-width font — `bash-restrictions` indents the command it
+ * asks about. A code block that ends in `…` was shortened by the extension
+ * that asked (`bash-restrictions` stops at 500 characters, on every surface),
+ * and the card says so: on a phone there is no terminal to look at instead.
+ */
+function PlainQuestion({ text }: { text: string }) {
+  return (
+    <div className="question-card__plain">
+      {plainBlocks(text).map((block, i) =>
+        block.code ? (
+          <React.Fragment key={i}>
+            <pre className="question-card__plain-code">{block.text}</pre>
+            {block.text.trimEnd().endsWith('…') && (
+              <p className="question-card__note">
+                Shortened by the extension that asked — the rest is not shown anywhere.
+              </p>
+            )}
+          </React.Fragment>
+        ) : (
+          <p key={i} className="question-card__plain-text">
+            {block.text}
+          </p>
+        ),
+      )}
+    </div>
+  );
+}
+
+/**
+ * A plain-text question in blocks: paragraphs, and code where the lines are
+ * indented by two spaces or more (or a tab). Blank lines separate blocks; a
+ * code block loses the indentation its lines share, and nothing else.
+ */
+export function plainBlocks(text: string): Array<{ code: boolean; text: string }> {
+  const blocks: Array<{ code: boolean; text: string }> = [];
+  let lines: string[] = [];
+  let code = false;
+  const flush = (): void => {
+    if (lines.length === 0) return;
+    if (code) {
+      const indent = Math.min(...lines.map((line) => line.length - line.trimStart().length));
+      blocks.push({ code: true, text: lines.map((line) => line.slice(indent)).join('\n') });
+    } else {
+      blocks.push({ code: false, text: lines.join('\n') });
+    }
+    lines = [];
+  };
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') {
+      flush();
+      continue;
+    }
+    const indented = /^( {2,}|\t)/.test(line);
+    if (lines.length > 0 && indented !== code) flush();
+    code = indented;
+    lines.push(line);
+  }
+  flush();
+  return blocks;
+}
+
+/**
+ * The time left to answer — pi stops waiting when it runs out, and answers
+ * the question itself (docs/design/remote-control.md §7.4). It ticks on its
+ * own, so the card around it is not drawn again every second.
+ */
+function Countdown({ expiresAt }: { expiresAt: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const t = Date.now();
+      setNow(t);
+      if (t >= expiresAt) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [expiresAt]);
+  const left = expiresAt - now;
+  return (
+    <span className="question-card__countdown" title="pi stops waiting for an answer when the time runs out">
+      {left > 0 ? `${formatTimeLeft(left)} left` : 'Time is up'}
+    </span>
+  );
+}
+
+/** Milliseconds as `m:ss`, or `h:mm:ss` from an hour up — rounded up, so 0:00 is never shown early. */
+export function formatTimeLeft(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = String(total % 60).padStart(2, '0');
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
 }
 
 /**

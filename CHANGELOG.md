@@ -7,6 +7,264 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-04
+
+### Fixed
+
+- **The phone's composer is laid out the same way as the one in VS Code.** On the phone, Send,
+  Stop and the "Agent is working…" indicator sat at the left edge, because the only thing that
+  pushed them right in VS Code was the 📎 button, which the phone did not show. The phone now
+  shows the 📎 button too, always off. A tap explains that images cannot be sent from the phone.
+  The toolbar also keeps its controls at the right edge on its own.
+
+## [0.5.3] - 2026-12-03
+
+### Added — Remote Control commands in the Chat menu
+
+All five Remote Control commands are now available from the Chat view's `⋯` menu as well as the
+Command Palette. They appear only while `sqoweWingman.remote.enabled` is on, so Start and Stop no
+longer require opening the Command Palette.
+
+## [0.5.2] - 2026-12-03
+
+### Added — Remote Control, stage 7: user and developer documentation
+
+The Remote Control documentation now covers the feature as built:
+
+- A [user guide](docs/wiki/features/remote-control.md) walks through deploying and configuring a
+  relay, pairing Android and iPhone devices, working from the phone, answering questions,
+  notifications, device management, limitations, and troubleshooting.
+- The wiki's command and settings references include all five Remote Control commands and all
+  five application-scoped settings.
+- `ARCHITECTURE.md` describes the host, phone, and relay boundaries; the AI coding rules cover
+  remote host policy, the two phone builds, the versioned loader API, and the loader's CSP.
+- The README has the working setup order and current build targets. Physical Android/iPhone and
+  real push-delivery checks remain explicitly open rather than being claimed as complete.
+
+### Added — Remote Control, stage 6: push notifications
+
+A paired phone can now be told when the agent needs an answer or has finished:
+
+- **The phone controls its subscription.** The **Windows** list offers **Turn on notifications**
+  and **Turn off notifications**. The computer's stored subscription is the record of "on": the
+  phone reports off only after the computer confirms that it removed that subscription. Startup
+  renewal and reconnects cannot undo a newer tap.
+- **Notifications respect what you are looking at.** Wingman sends only while the relevant VS Code
+  window is unfocused and no paired phone has the page on screen. Questions always qualify;
+  finished runs are controlled by `sqoweWingman.remote.notifyOnFinish` (on by default).
+- **The content stays generic.** A notice names the window and says only "Needs an answer" or
+  "Finished" — never the question, command, or agent output. Tapping it opens that window on the
+  phone. The extension host sends Web Push directly; the relay is not involved.
+- **Platform states are visible.** Unsupported browsers, denied permission, unavailable push, and
+  an iPhone running in a Safari tab rather than its Home Screen app each get their own explanation.
+
+The implementation passed the build, both typechecks, and 2,419 automated tests, plus a
+headless-Chrome subscription and encrypted-request check. Physical-phone delivery, lock-screen
+appearance, and notification taps remain manual validation steps.
+
+### Added — Remote Control, stage 5: every question on every surface
+
+The DialogBroker now owns every blocking pi dialog — select, confirm, input, and editor — for VS
+Code and every connected phone:
+
+- **The first answer wins.** pi receives exactly one response; every other surface is withdrawn and
+  shows the answer that counted. Dismissal is an answer too, and a second answer is identified as
+  late rather than sent again.
+- **VS Code keeps its native surfaces.** Short permission prompts stay quick picks and plain inputs
+  stay input boxes, while the phone gets a card for every kind. While Remote Control runs, a
+  confirmation becomes a chat card or a withdrawable Yes/No quick pick because a modal cannot be
+  taken back.
+- **Every surface can be withdrawn safely.** Quick picks, input boxes, editor documents, chat cards,
+  timeouts, resets, and pi shutdown no longer leave a dialog whose answer could go to the wrong pi
+  process. Closing the panel does not cancel a question a phone can still answer.
+- **Permission text stays exact.** Commands are shown as plain, fixed-width text rather than
+  markdown, and answers left in transcript records are bounded without truncating the answer sent
+  to pi.
+
+### Added — Remote Control, stage 4: the phone page
+
+The phone is now a working second window onto the current VS Code session:
+
+- **Pairing and connection run in a small relay-served loader.** It keeps the phone's
+  non-extractable key in IndexedDB, performs the encrypted handshake, reconnects, and caches the UI.
+  The loader includes a QR scanner and a paste-the-link fallback for iOS.
+- **The extension delivers the phone UI.** The remote Vite build travels through the encrypted
+  channel as a verified, versioned JS/CSS bundle, so the phone always runs the installed
+  extension's UI even when a self-hosted relay is older.
+- **The shared chat works remotely.** Read the live transcript and tool cards, send text prompts,
+  stop a turn, copy locally, and open links on the phone. VS Code-only actions and image attachment
+  are absent. Prompts entered on one surface appear on the other, and an offline phone marks an
+  unsent prompt instead of pretending it reached VS Code.
+- **Multiple VS Code windows have separate chats.** The phone's window list shows their connection
+  state and badges for questions waiting elsewhere. Long tool output and very long transcripts are
+  bounded for the phone with explicit cut notices.
+
+Android passed manual checks 1–10 against the Cloudflare relay. The remaining checks, iPhone,
+Node-target, and physical push validation are recorded separately in the design document.
+
+### Added — Remote Control, stage 3c: the phones' side of the session
+
+The third step of **Remote Control**: the window that is open in VS Code now
+has a second window onto it — the phone — and the two see the same
+conversation.
+
+- **The phone gets the conversation, and only the conversation.** Every
+  message the host sends is filtered on its way out: a phone reads the
+  transcript, the agent's status and the questions, and nothing that acts
+  on the computer — no file, no folder, no diff, no clipboard, no new
+  session. The list lives in one place and both ends use it, so the two
+  cannot drift apart.
+- **The phone's copy of the stream is its own.** The events are collected
+  and sent in one frame about every 50 ms — a phone on a mobile connection
+  cannot use a frame per delta, and every frame is counted against the
+  relay's request allowance. A tool's output that is too long is cut for
+  the phone, and the cut is said in the output itself; the full text stays
+  in VS Code. How much of it the phone gets is a setting.
+- **A phone that joins late is filled in.** It asks for the room it has
+  opened and gets the session's status, the transcript, the events of the
+  turn that is running right now — the answer being streamed is not in the
+  transcript yet — and the questions that are still open.
+- **The first answer wins.** A question answered on the phone is withdrawn
+  from the panel, with a note saying where it was answered; a question
+  answered in the panel is withdrawn from the phone. The DialogBroker, which
+  makes both surfaces first-class, comes with the next stage.
+- **A revoked phone is told so before the relay is told the new list** —
+  the relay closes the phone's connection the moment the list arrives, and
+  delivers what was sent before it first.
+- **The phone page's UI is the extension's own.** The extension delivers it
+  through the encrypted channel, so a phone always runs the UI of the
+  installed extension — a self-hosted relay can never serve a stale app.
+- **The cap holds everywhere.** A tool's output is cut for the phone in
+  every place it travels — the tool's own events, the tool result message,
+  the end of a turn and of a run, the transcript — and an edit's diff, a
+  prompt's images and the provider's signatures stay on the computer. A
+  very long transcript is shortened from the start, and the phone is told
+  how many earlier messages are in VS Code.
+- **A phone that joins in the middle of a tool run** sees one card for it,
+  and the Stop button while the agent works.
+- **The answer to a prompt goes to the surface that sent it**: a prompt
+  refused on the phone does not show an error in the panel, nor a warning on
+  the computer.
+- **The phones do not wait for the panel**: the session's status, the
+  model and a withdrawn question reach them whether the panel is open or not.
+
+### Added — Remote Control, stage 3b: pairing a phone
+
+The second step of **Remote Control**: a phone is paired with this computer
+by scanning a QR code, and the paired phones can be listed and revoked.
+
+- **Pair a Phone** shows a QR code in the chat panel. The code carries a
+  link whose secret lives in the fragment — the part a browser never sends
+  to a server — and it answers one request and expires after five minutes.
+  The matrix is computed by the host and drawn by the webview as an SVG: a
+  `data:` image would mean a CSP change, and injected HTML is not allowed in
+  the webview at all. The link is shown as text as well, for a phone that
+  cannot scan.
+- **VS Code asks before a phone is paired.** The approval names the phone
+  and says plainly what a paired phone may do — including allowing commands
+  to run on this computer; without it a leaked QR code would be enough. A
+  name with control characters, line breaks or text-direction marks is
+  refused, so that it cannot rearrange the dialog.
+- **The phone confirms that it has its key.** Until it does, it is not
+  paired: a page that went away after asking leaves nothing behind, because
+  the device is withdrawn again after 30 seconds without a confirmation.
+- **A code ends when the relay connection drops.** The relay forgets it with
+  the connection, and the card says so instead of counting down for a code
+  the phone was told is gone. While the approval is open, the card names the
+  phone that asked; a code that is still live stays on screen when a new
+  session starts.
+- **The device list lives in the secret storage**, shared by every window of
+  the profile, and the windows hear about each other's changes through it.
+  The relay is told the list again whenever it changes — the relay closes a
+  phone it no longer allows, so a revoked phone is disconnected at once.
+  A phone's **key** is kept in a secret of its own, so that a window writing
+  a list it read a moment ago cannot bring a revoked phone back; and the
+  windows are kept apart by a lock while they change the list.
+- **Manage Remote Devices** lists the paired phones — name, when they were
+  paired, when they were last seen, and whether they are connected now — and
+  revokes one. Revoking deletes its key, so its next handshake fails.
+- **The status-bar item** now says how many phones are connected, and
+  clicking it opens the device management.
+- **Forget paired devices.** When Remote Control is switched off, the paired
+  phones are kept, so turning it back on restores them; a notification
+  offers to remove their keys and the relay token from this computer
+  instead.
+
+### Added — Remote Control, stage 3a: the host's connection
+
+The first step of **Remote Control** — continuing the session that is open in
+VS Code from a phone or another browser, through a relay the user runs
+themselves. The feature is off by default and does nothing until it is
+switched on.
+
+- **The master switch** `sqoweWingman.remote.enabled` (off by default,
+  application-scoped). With it off there is no connection to any relay, no
+  remote command in the Command Palette, and no status-bar item. Turning it
+  off stops Remote Control in every open window at once. The switch is checked
+  in the code as well — a hidden command is still reachable through
+  `executeCommand` and a keybinding — so Remote Control cannot be started
+  while the feature is off.
+- **The relay's address** `sqoweWingman.remote.relayUrl` — which must be an
+  `https://` address: the host presents the relay's token with every
+  connection, and a token that travels in the clear can be read and then used
+  to open rooms on the user's relay. A plain `http://` address is accepted
+  only for a relay running on this computer. Its token
+  (`sqoweWingman.remote.relayToken`, kept in the secret storage) and the
+  auto-start `sqoweWingman.remote.autoStart` complete the set.
+- **Three commands**: *Start Remote Control*, *Stop Remote Control* and *Set
+  Remote Relay Token*. They are hidden from the Command Palette while the
+  master switch is off.
+- **The connection itself**: the host opens a room at the relay, announces
+  the device list on every connection, reconnects with an exponential backoff
+  after a network change or a sleep — **keeping its room id**, so the phone
+  sees the room go offline and come back rather than a new window — and
+  reads the relay's revision from the greeting. A relay that is older than
+  the contract this extension speaks is reported plainly ("update your
+  relay"), and a refused token is reported as such; neither is retried for
+  ever, and both can be started again once the cause is corrected.
+- **A heartbeat, so a broken connection is noticed.** The host pings the
+  relay and gives up on a connection that does not answer: a half-open
+  connection — a dropped route, a relay that died without closing — produces
+  neither an error nor a close event, and without the ping the window would
+  believe it was online while the phone had already lost it. The reconnect
+  keeps the room id, as always.
+- **A replaced token takes effect at once.** The token is kept in the secret
+  storage, and setting it replaces the running session — a session captures
+  the token when it is created, so a rotated token would otherwise only reach
+  the relay at the next reconnect. This is also what makes the recovery from
+  a refused token work: the user corrects the token, and the window connects
+  again without a second command.
+- **A status-bar item** that says whether the connection is connecting,
+  online, or in trouble — and is hidden while Remote Control is off.
+- **The machine id lives in a file** under the extension's global storage,
+  created with an exclusive link, so that two windows starting for the first
+  time at the same moment end up with the same machine — and not with two
+  machines, which would leave a phone paired with one of them unknown to the
+  other.
+
+### Changed
+
+- The envelope's copy of the relay's contract is in step again. The relay's
+  `src/core/envelope.ts` is the **source** of the two, and
+  `npm run check:envelope` there compares the bodies and fails when they
+  drift apart. The two repositories cannot import each other — the extension
+  is published to the Marketplace, the relay is cloned from source by whoever
+  deploys it — so the contract is kept in step by hand, and this is the
+  guard on that. The check is what showed that the relay's list of the ops a
+  host may send was missing `pairFrame`, an op the host does send.
+- The contract now says what the relay sends to a **pairing session**:
+  `RELAY_TO_PAIR_OPS`. The host's answer on the pairing channel — the device
+  id and the device key — travels back to the phone as a `pairFrame`, and no
+  list said so.
+
+### Fixed
+
+- The design document said the Node target ignores the host's `?machine=`
+  query. It does not: the query binds the host to its machine at the upgrade,
+  so the host's first `open` must name the same machine, and an `open` for
+  another machine is dropped. The wording is corrected in §5.1 and §15.4, and
+  in the relay's `docs/protocol.md`.
+
 ## [0.4.7] - 2026-11-16
 
 ### Fixed
@@ -777,7 +1035,10 @@ diff editor.
   the `sqoweWingman.piExecutablePath` setting or automatic detection from `PATH`
   and common install locations.
 
-[Unreleased]: https://github.com/sqowe/wingman/compare/v0.4.6...HEAD
+[Unreleased]: https://github.com/sqowe/wingman/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/sqowe/wingman/compare/v0.5.3...v0.5.4
+[0.5.3]: https://github.com/sqowe/wingman/compare/v0.5.2...v0.5.3
+[0.5.2]: https://github.com/sqowe/wingman/compare/v0.5.1...v0.5.2
 [0.4.6]: https://github.com/sqowe/wingman/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/sqowe/wingman/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/sqowe/wingman/compare/v0.4.3...v0.4.4

@@ -9,7 +9,9 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
+import { webcrypto } from 'node:crypto';
 import { WingmanViewProvider } from './webview/provider';
 import { AgentController } from './agent/controller';
 import { locatePi } from './agent/pi-locator';
@@ -19,6 +21,11 @@ import { registerCommands } from './commands/index';
 import { reloadAgent } from './commands/reload';
 import { registerSessions } from './sessions';
 import { promptForTrust, registerTrustCommands } from './trust/trust-commands';
+import { RemoteManager } from './remote/remote-manager';
+import { readRemoteSettings } from './remote/settings-host';
+import { RemoteUiBundleProvider } from './remote/ui-bundle';
+import type { RemoteCrypto } from './shared/remote-crypto';
+import { setRemoteRelayToken, startRemoteControl, stopRemoteControl, pairPhone, manageRemoteDevices } from './commands/remote';
 import type { DialogStyle } from './ui-protocol/bridge';
 import type { PiStatus } from './shared/messages';
 
@@ -250,6 +257,33 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   controller.setProvider(provider);
 
+  // ── Remote Control ─────────────────────────────────────────────────────────
+  // The manager owns this window's connection: the machine id, the relay
+  // token, the paired devices and the session itself. With
+  // `sqoweWingman.remote.enabled` off it does nothing at all — no connection
+  // to any relay, no remote command, and no status-bar item.
+  const remoteManager = new RemoteManager({
+    storageDir: context.globalStorageUri.fsPath,
+    secrets: context.secrets,
+    log: (line) => controller.outputChannel.appendLine(line),
+    showPairingCode: (card) => provider.postPairingCode(card),
+    // The provider is the host's half of the phone's channel: it answers a
+    // phone's messages, and it knows the session's status, its transcript
+    // and the questions that are still open (§6.2, §6.3).
+    bridge: provider,
+    // The phone page's UI — the bundle the extension delivers to the phone
+    // through the encrypted channel (§8.1).
+    ui: new RemoteUiBundleProvider({
+      dir: path.join(context.extensionUri.fsPath, 'dist', 'remote'),
+      version: String(context.extension.packageJSON?.version ?? ''),
+      crypto: webcrypto as unknown as RemoteCrypto,
+      log: (line) => controller.outputChannel.appendLine(line),
+    }),
+    version: String(context.extension.packageJSON?.version ?? ''),
+    activeFolder: () => controller.activeFolderPath,
+  });
+  context.subscriptions.push(remoteManager);
+
   // Seed the webview with whatever model state the controller already has
   // (e.g. restored from a previous session). If it's null the webview
   // defaults supportsImages=false which is the safe/correct initial state.
@@ -263,6 +297,25 @@ export function activate(context: vscode.ExtensionContext): void {
   controller.setDialogStyle(readDialogStyle());
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
+      if (
+        e.affectsConfiguration('sqoweWingman.remote.enabled') ||
+        e.affectsConfiguration('sqoweWingman.remote.relayUrl') ||
+        e.affectsConfiguration('sqoweWingman.remote.autoStart')
+      ) {
+        // Turning the master switch off stops Remote Control in every open
+        // window at once — each window watches the setting itself, and
+        // closing its own connection is its own business.
+        void remoteManager.applySettings(readRemoteSettings());
+      }
+      if (e.affectsConfiguration('sqoweWingman.remote.toolOutputLimit')) {
+        // The cap reaches the phones that are connected, without a
+        // reconnect — and without starting anything that is not running.
+        remoteManager.setToolOutputLimit(readRemoteSettings().toolOutputLimit);
+      }
+      if (e.affectsConfiguration('sqoweWingman.remote.notifyOnFinish')) {
+        // Read at every notice: the running session follows at once.
+        remoteManager.setNotifyOnFinish(readRemoteSettings().notifyOnFinish);
+      }
       if (e.affectsConfiguration('sqoweWingman.showViewDiffButton')) {
         provider.postChatConfig(readShowViewDiffButton());
       }
@@ -333,6 +386,31 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // ── Commands (Phase 5) ────────────────────────────────────────────────────
   registerCommands(context, controller);
+
+  // ── Remote Control commands ───────────────────────────────────────────────
+  // Hidden from the Command Palette while the master switch is off — the
+  // `when` clause on each of them in package.json.
+  context.subscriptions.push(
+    vscode.commands.registerCommand('sqoweWingman.remoteStart', () =>
+      startRemoteControl(remoteManager),
+    ),
+    vscode.commands.registerCommand('sqoweWingman.remoteStop', () =>
+      stopRemoteControl(remoteManager),
+    ),
+    vscode.commands.registerCommand('sqoweWingman.remoteSetToken', () =>
+      setRemoteRelayToken(remoteManager),
+    ),
+    vscode.commands.registerCommand('sqoweWingman.remotePair', () =>
+      pairPhone(remoteManager),
+    ),
+    vscode.commands.registerCommand('sqoweWingman.remoteDevices', () =>
+      manageRemoteDevices(remoteManager),
+    ),
+  );
+
+  // With the auto-start on, Remote Control begins in this window; with it
+  // off, this does nothing.
+  void remoteManager.applySettings(readRemoteSettings());
 
   // ── Sessions view (Phase 7) ───────────────────────────────────────────────
   registerSessions(context, controller);

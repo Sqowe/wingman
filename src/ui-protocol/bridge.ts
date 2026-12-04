@@ -16,9 +16,10 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import type { AgentTransport, RpcEvent } from '../agent/transport';
 import { acceptsMultiSelectText, parseInputDialog, parseOption, parseQuestionHeader, parseTitlePreviews, shouldRouteToCard, splitTitleBlocks } from '../shared/dialog-options';
-import type { InstructionFilesInfo, InstructionFileEntry, AgentMemoryInfo, AgentMemoryEntry, UiDialogMessage, UiDialogOption, UiDialogAnswerMessage } from '../shared/messages';
+import type { InstructionFilesInfo, InstructionFileEntry, AgentMemoryInfo, AgentMemoryEntry, UiDialogMessage, UiDialogOption, UiDialogAnswerValue } from '../shared/messages';
 import { isStrictlyWithinDir } from '../shared/path-guard';
 import type { WingmanViewProvider } from '../webview/provider';
+import { DialogBroker, type DialogOutcome } from './dialog-broker';
 
 // ─── Extension UI request shape ───────────────────────────────────────────────
 
@@ -86,11 +87,11 @@ interface SetEditorTextRequest extends BaseUiRequest {
   text: string;
 }
 
+/** A request pi blocks on until it is answered. */
+type BlockingRequest = SelectRequest | ConfirmRequest | InputRequest | EditorRequest;
+
 type UiRequest =
-  | SelectRequest
-  | ConfirmRequest
-  | InputRequest
-  | EditorRequest
+  | BlockingRequest
   | NotifyRequest
   | SetStatusRequest
   | SetWidgetRequest
@@ -161,10 +162,28 @@ function toDialogOption(raw: string, previews: Record<number, string>): UiDialog
 /**
  * Build a single-choice card from a `select` request.
  *
- * Previews arrive folded into the title (pi's `select` has no field for them),
- * so they are parsed out first and the remaining text becomes the question.
+ * A request whose payload calls for a card (`shouldRouteToCard`) was written
+ * for one: previews arrive folded into the title (pi's `select` has no field
+ * for them), so they are parsed out first and the remaining text becomes the
+ * question, drawn as markdown.
+ *
+ * Any other `select` was written for a quick pick, whose title is plain text —
+ * `bash-restrictions`' permission prompt puts the command it asks about there.
+ * Its card shows the title exactly, as plain text (`plainText`): read as
+ * markdown, a `*` or a `_` in the command would change what the user is asked
+ * to approve.
  */
 function buildSelectCard(id: string, req: SelectRequest): UiDialogMessage {
+  if (!shouldRouteToCard(req.options)) {
+    return {
+      type: 'uiDialog',
+      id,
+      kind: 'select',
+      question: req.title ?? 'Select an option',
+      options: req.options.map((raw) => toDialogOption(raw, {})),
+      plainText: true,
+    };
+  }
   const { question: withoutPreviews, previews } = parseTitlePreviews(req.title ?? '');
   const { header, question } = parseQuestionHeader(withoutPreviews);
   return {
@@ -207,6 +226,128 @@ function buildInputCard(id: string, req: InputRequest): UiDialogMessage | null {
     ...(allowsCustomText ? { allowsCustomText: true } : {}),
     ...(!allowsCustomText && parsed.instructions !== undefined ? { instructions: parsed.instructions } : {}),
   };
+}
+
+/**
+ * Build the card of a plain `input` — one whose title carries no option list.
+ *
+ * VS Code shows it in an input box; the card is for the phones, where there is
+ * no input box (design doc §7.5). Plain text, like the box's title.
+ */
+function buildPlainInputCard(id: string, req: InputRequest): UiDialogMessage {
+  return {
+    type: 'uiDialog',
+    id,
+    kind: 'text',
+    question: req.title ?? 'Enter a value',
+    options: [],
+    plainText: true,
+    ...(req.placeholder !== undefined ? { placeholder: req.placeholder } : {}),
+  };
+}
+
+/**
+ * Build the card of a `confirm`: Yes or No.
+ *
+ * pi sends `title` as the headline and `message` as the detail; the card shows
+ * them in that order, one paragraph each — the modal's primary line and its
+ * smaller text below.
+ */
+function buildConfirmCard(id: string, req: ConfirmRequest): UiDialogMessage {
+  const { primary, detail } = confirmText(req);
+  return {
+    type: 'uiDialog',
+    id,
+    kind: 'confirm',
+    question: detail !== undefined ? `${primary}\n\n${detail}` : primary,
+    options: [],
+    plainText: true,
+  };
+}
+
+/** Build the card of an `editor`: a multi-line field that starts with `prefill`. */
+function buildEditorCard(id: string, req: EditorRequest): UiDialogMessage {
+  return {
+    type: 'uiDialog',
+    id,
+    kind: 'editor',
+    question: req.title ?? 'Edit the text',
+    options: [],
+    plainText: true,
+    prefill: req.prefill ?? '',
+  };
+}
+
+/**
+ * The card of a blocking request — the question as every surface draws it.
+ *
+ * `cardShaped` says whether the payload was written for a card. Only such a
+ * request may be drawn as a card in the panel when Remote Control is off; any
+ * other is shown in VS Code's own dialog, as it always was, and its card is
+ * for the phones (and, for `confirm`, for the panel while Remote Control runs).
+ */
+function buildCard(req: BlockingRequest): { card: UiDialogMessage; cardShaped: boolean } {
+  const expiresAt = req.timeout !== undefined && req.timeout > 0 ? Date.now() + req.timeout : undefined;
+  let built: { card: UiDialogMessage; cardShaped: boolean };
+  switch (req.method) {
+    case 'select':
+      built = { card: buildSelectCard(req.id, req), cardShaped: shouldRouteToCard(req.options) };
+      break;
+    case 'input': {
+      const card = buildInputCard(req.id, req);
+      built = card ? { card, cardShaped: true } : { card: buildPlainInputCard(req.id, req), cardShaped: false };
+      break;
+    }
+    case 'confirm':
+      built = { card: buildConfirmCard(req.id, req), cardShaped: false };
+      break;
+    case 'editor':
+      built = { card: buildEditorCard(req.id, req), cardShaped: false };
+      break;
+  }
+  if (expiresAt !== undefined) built.card.expiresAt = expiresAt;
+  return built;
+}
+
+/** VS Code's own dialogs, as a place that answers a question. */
+const NATIVE = { place: 'native' } as const;
+
+/** The two answers of a `confirm`, as its modal and its quick pick offer them. */
+const CONFIRM_YES = 'Yes';
+const CONFIRM_NO = 'No';
+const CONFIRM_PICKS: OptionPick[] = [
+  { label: CONFIRM_YES, value: CONFIRM_YES },
+  { label: CONFIRM_NO, value: CONFIRM_NO },
+];
+
+/**
+ * A `confirm`'s headline and detail. pi sends `title` as the headline and
+ * `message` as the detail; whichever is present is the headline when only
+ * one is given.
+ */
+function confirmText(req: ConfirmRequest): { primary: string; detail: string | undefined } {
+  return {
+    primary: req.title ?? req.message ?? 'Confirm?',
+    detail: req.title && req.message ? req.message : undefined,
+  };
+}
+
+/**
+ * pi's response to an answer.
+ *
+ * The broker accepts only an answer that fits the question, so the fallbacks
+ * here are never taken; they keep a value that is not one from ever
+ * reaching pi.
+ */
+function toResponse(req: BlockingRequest, answer: UiDialogAnswerValue): UiResponse {
+  const cancelled: UiResponse = { type: 'extension_ui_response', id: req.id, cancelled: true };
+  if (answer.cancelled === true) return cancelled;
+  if (req.method === 'confirm') {
+    return typeof answer.confirmed === 'boolean'
+      ? { type: 'extension_ui_response', id: req.id, confirmed: answer.confirmed }
+      : cancelled;
+  }
+  return typeof answer.value === 'string' ? { type: 'extension_ui_response', id: req.id, value: answer.value } : cancelled;
 }
 
 /** Narrow an RpcEvent to a UiRequest, or return null if it is not one. */
@@ -264,6 +405,21 @@ export class UiProtocolBridge implements vscode.Disposable {
   private _requestTimers = new Map<string, ReturnType<typeof setTimeout> | null>();
   /** Which surface blocking dialogs are drawn on (`sqoweWingman.dialogStyle`). */
   private _dialogStyle: DialogStyle = 'auto';
+  /**
+   * The owner of every blocking question while it is open — whatever shows
+   * it, the first answer wins (design doc §7.2). The provider is handed the
+   * same broker: the panel's card and the phones' cards are its places, and
+   * their answers reach the broker through it.
+   */
+  private readonly _broker: DialogBroker;
+  /**
+   * Which pi the questions belong to. It moves on whenever that pi is gone —
+   * the transport replaced, pi stopped, the bridge disposed — and a question
+   * remembers the one it was asked under: an answer settled a moment before
+   * pi went must not be written to the pi that came after it, under an id it
+   * never gave.
+   */
+  private _generation = 0;
 
   constructor(
     outputChannel: vscode.OutputChannel,
@@ -275,14 +431,42 @@ export class UiProtocolBridge implements vscode.Disposable {
     this._onInstructionFilesReport = onInstructionFilesReport;
     this._onClaudeMemoryReport = onClaudeMemoryReport;
     this._onCodexMemoryReport = onCodexMemoryReport;
+    this._broker = new DialogBroker((line) => this._outputChannel.appendLine(line));
   }
 
+  /**
+   * The pi process the questions are answered to.
+   *
+   * A transport that changes — pi restarted, or torn down — takes the
+   * questions of the old one with it: they were asked by a process that is
+   * gone, and an answer must not reach the new one under an id it never
+   * gave (design doc §7.4).
+   */
   public setTransport(transport: AgentTransport | undefined): void {
+    if (transport !== this._transport) this._endQuestions('agentStopped');
     this._transport = transport;
   }
 
   public setProvider(provider: WingmanViewProvider): void {
     this._provider = provider;
+    // Guarded: a partial provider (a test double) may not implement it.
+    provider.setDialogBroker?.(this._broker);
+  }
+
+  /**
+   * pi has gone — it exited, or crashed. Every question it asked is taken
+   * back from wherever it is shown: nobody is left to answer it to.
+   */
+  public agentStopped(): void {
+    this._endQuestions('agentStopped');
+  }
+
+  private _endQuestions(reason: 'agentStopped'): void {
+    this._generation += 1;
+    const ended = this._broker.endAll(reason);
+    if (ended > 0) {
+      this._outputChannel.appendLine(`[UiProtocolBridge] ${ended} open question(s) taken back: the agent stopped`);
+    }
   }
 
   /**
@@ -324,32 +508,10 @@ export class UiProtocolBridge implements vscode.Disposable {
 
     switch (req.method) {
       case 'select':
-        this._scheduleRequestTimeout(req);
-        void this._handleSelect(req).catch((err) => {
-          this._outputChannel.appendLine(`[UiProtocolBridge] select error: ${String(err)}`);
-          this._sendCancelled(req.id);
-        });
-        return true;
       case 'confirm':
-        this._scheduleRequestTimeout(req);
-        void this._handleConfirm(req).catch((err) => {
-          this._outputChannel.appendLine(`[UiProtocolBridge] confirm error: ${String(err)}`);
-          this._sendCancelled(req.id);
-        });
-        return true;
       case 'input':
-        this._scheduleRequestTimeout(req);
-        void this._handleInput(req).catch((err) => {
-          this._outputChannel.appendLine(`[UiProtocolBridge] input error: ${String(err)}`);
-          this._sendCancelled(req.id);
-        });
-        return true;
       case 'editor':
-        this._scheduleRequestTimeout(req);
-        void this._handleEditor(req).catch((err) => {
-          this._outputChannel.appendLine(`[UiProtocolBridge] editor error: ${String(err)}`);
-          this._sendCancelled(req.id);
-        });
+        this._ask(req);
         return true;
       case 'notify':
         this._handleNotify(req);
@@ -381,6 +543,9 @@ export class UiProtocolBridge implements vscode.Disposable {
   }
 
   public dispose(): void {
+    // Every open question is taken back before the bridge goes: a dialog
+    // left on screen would be answered into nothing.
+    this._endQuestions('agentStopped');
     this._disposed = true;
     // Clear all pending request timers to prevent post-dispose callbacks.
     for (const [, handle] of this._requestTimers) {
@@ -391,7 +556,96 @@ export class UiProtocolBridge implements vscode.Disposable {
     this._provider = undefined;
   }
 
-  // ─── Blocking dialog methods ───────────────────────────────────────────────
+  // ─── Blocking questions ────────────────────────────────────────────────────
+
+  /**
+   * Ask one of pi's blocking questions everywhere it belongs, and answer pi
+   * once (design doc §7.2).
+   *
+   * The question is opened in the broker. The phones are offered its card
+   * whatever VS Code shows — a permission prompt is the reason Remote Control
+   * exists. VS Code shows it as it always did — a card in the chat, or one of
+   * its own dialogs — with one exception: a `confirm` is a card while Remote
+   * Control runs, because the modal cannot be taken back once a phone has
+   * answered. The first answer from any of them is the one pi gets.
+   */
+  private _ask(req: BlockingRequest): void {
+    this._scheduleRequestTimeout(req);
+    const { card, cardShaped } = buildCard(req);
+    const generation = this._generation;
+    void this._broker.open(card).then((outcome) => this._answerPi(req, outcome, generation));
+    try {
+      this._provider?.offerDialogToPhones?.(card);
+    } catch (err) {
+      this._outputChannel.appendLine(
+        `[UiProtocolBridge] offering ${req.method} (id=${req.id}) to the phones failed: ${String(err)}`,
+      );
+    }
+    void this._showInVsCode(req, card, cardShaped).catch((err) => {
+      this._outputChannel.appendLine(`[UiProtocolBridge] ${req.method} error: ${String(err)}`);
+      // VS Code could not show the question; pi is answered all the same,
+      // with a cancellation, as it always was.
+      this._broker.settle(req.id, { cancelled: true }, NATIVE);
+    });
+  }
+
+  /**
+   * Write pi's one answer — or nothing, when pi is not waiting for one.
+   *
+   * A question that ended without an answer is answered only when pi still
+   * waits: a replaced session is told the question was cancelled, as before
+   * the broker. A question that timed out was answered by pi itself (the
+   * expired marker stays, for the late-response check in `_sendResponse`),
+   * and one whose pi is gone (`agentStopped`, or a later generation) has
+   * nobody to answer to.
+   */
+  private _answerPi(req: BlockingRequest, outcome: DialogOutcome, generation: number): void {
+    if (this._disposed) return;
+    // The pi that asked is gone — even when the answer won before it went:
+    // the transport now is another pi's, and nobody is left to answer to.
+    if (generation !== this._generation) {
+      this._clearRequestTimer(req.id);
+      return;
+    }
+    if (outcome.kind === 'ended') {
+      if (outcome.reason === 'sessionReset') this._sendCancelled(req.id);
+      return;
+    }
+    this._sendResponse(toResponse(req, outcome.answer));
+  }
+
+  /**
+   * Show the question in VS Code, the way VS Code has always shown it.
+   *
+   * Resolves when VS Code's part is done: answered, taken back, or handed to
+   * the panel's card — whose answer reaches the broker through the provider.
+   */
+  private async _showInVsCode(req: BlockingRequest, card: UiDialogMessage, cardShaped: boolean): Promise<void> {
+    switch (req.method) {
+      case 'select':
+        // A card when the payload (or the setting) calls for one, and the
+        // panel can show it; the quick pick otherwise — the fallback that
+        // always works.
+        if (this._prefersCard(req.options) && this._showCard(card)) return;
+        return this._askViaQuickPick(req.id, req.options.map(toOptionPick), req.title ?? 'Select an option', undefined, (value) => ({ value }));
+      case 'input':
+        // Multiple choice and the free-text follow-up arrive here, not as a
+        // `select` (see `buildInputCard`); a successfully parsed option list
+        // is itself the routing signal. A plain prompt keeps its input box.
+        if (cardShaped && this._dialogStyle !== 'quickPick' && this._showCard(card)) return;
+        return this._askViaInputBox(req);
+      case 'confirm': {
+        if (!this._provider?.isRemoteRunning?.()) return this._askViaModal(req);
+        if (this._showCard(card)) return;
+        // The panel cannot show it, and the modal could not be taken back
+        // once a phone has answered: a Yes / No quick pick can.
+        const { primary, detail } = confirmText(req);
+        return this._askViaQuickPick(req.id, CONFIRM_PICKS, primary, detail, (value) => ({ confirmed: value === CONFIRM_YES }));
+      }
+      case 'editor':
+        return this._askViaEditor(req);
+    }
+  }
 
   /**
    * Whether a `select` payload should be drawn as an in-chat card.
@@ -407,49 +661,55 @@ export class UiProtocolBridge implements vscode.Disposable {
   }
 
   /**
-   * Put a question card in the chat and answer pi with the result.
+   * Put the question's card in the chat panel.
    *
-   * Returns true when the request has been answered (so the caller must not open
-   * a native dialog), false when the card could not be shown and the caller
-   * should fall back. A card the user dismisses still counts as answered —
-   * dismissal is a real answer, and senders read it as cancelling the whole
-   * questionnaire.
+   * False when the panel cannot show it — no webview, or one that has not
+   * signalled `ready` — and VS Code's own dialog is used instead
+   * (docs/design/in-chat-question-cards.md §3). The call itself is guarded: a
+   * throw here must degrade to the native dialog rather than leave pi blocked.
    */
-  private async _askViaCard(card: UiDialogMessage): Promise<boolean> {
-    // Guard the call itself, not just its result: an older/partial provider (or a
-    // test double) may not implement postUiDialog at all, and a throw here must
-    // degrade to the quick pick rather than leave pi blocked.
-    let pending: Promise<UiDialogAnswerMessage> | undefined;
+  private _showCard(card: UiDialogMessage): boolean {
     try {
-      pending = this._provider?.postUiDialog?.(card);
+      return this._provider?.showDialogCard?.(card) === true;
     } catch (err) {
       this._outputChannel.appendLine(
-        `[UiProtocolBridge] postUiDialog(${card.id}) threw — falling back to the native dialog: ${String(err)}`,
+        `[UiProtocolBridge] showDialogCard(${card.id}) threw — falling back to the native dialog: ${String(err)}`,
       );
       return false;
     }
-    if (!pending) return false;
-
-    const answer = await pending;
-
-    // The bridge may have been torn down while the card was open. _sendResponse
-    // would drop the write anyway, but returning true keeps the caller from
-    // opening a native dialog against a dead transport.
-    if (this._disposed) return true;
-
-    if ('cancelled' in answer) {
-      this._sendResponse({ type: 'extension_ui_response', id: card.id, cancelled: true });
-    } else {
-      this._sendResponse({ type: 'extension_ui_response', id: card.id, value: answer.value });
-    }
-    return true;
   }
 
   /**
-   * `select` renders as a quick pick.  The one accommodation for senders whose
-   * text does not fit the widget's single-line rows: an option's explanation
-   * (see OPTION_DETAIL_SEPARATOR in src/shared/dialog-options.ts) moves to the
-   * row's own `detail` line rather
+   * An answer from one of VS Code's own dialogs.
+   *
+   * The broker does not bound what these dialogs answer, and each answers
+   * its question's kind — so a refusal is a fault in this file, not the
+   * user's. The dialog has closed by then, and nothing would ask again: the
+   * question is answered as cancelled rather than left open, with pi
+   * waiting for an answer no surface may be offering any more.
+   */
+  private _settleNative(id: string, answer: UiDialogAnswerValue): void {
+    const result = this._broker.settle(id, answer, NATIVE);
+    if (result.status === 'settled') return;
+    if (result.status === 'refused') {
+      this._outputChannel.appendLine(
+        `[UiProtocolBridge] the answer in VS Code to ${id} was refused (${result.why}) — answered as cancelled`,
+      );
+      this._broker.settle(id, { cancelled: true }, NATIVE);
+      return;
+    }
+    this._outputChannel.appendLine(
+      `[UiProtocolBridge] the answer in VS Code to ${id} came after the question was closed — dropped`,
+    );
+  }
+
+  /**
+   * A quick pick — `select`'s own surface, and `confirm`'s while Remote
+   * Control runs and the panel cannot show the card.
+   *
+   * One accommodation for senders whose text does not fit the widget's
+   * single-line rows: an option's explanation (see OPTION_DETAIL_SEPARATOR in
+   * src/shared/dialog-options.ts) moves to the row's own `detail` line rather
    * than sharing one with the headline.
    *
    * The title is shown exactly as pi sent it.  Two attempts to squeeze more
@@ -461,185 +721,172 @@ export class UiProtocolBridge implements vscode.Disposable {
    * row cannot be multi-line (microsoft/vscode#153095, open since 2022) and the
    * title collapses its own newlines; removing that ceiling needs the in-chat
    * question cards, not another corner of this widget.
+   *
+   * Taking it back (design doc §7.3) sets a flag **before** hiding the pick:
+   * the hide fires the same `onDidHide` as the user's Escape, and only the
+   * flag tells the two apart. Escape is an answer — a dismissal — as it
+   * always was; a pick that was taken back answers nothing.
    */
-  private async _handleSelect(req: SelectRequest): Promise<void> {
-    // Try the card first when the payload (or the setting) calls for it. A
-    // `undefined` return means the webview cannot show it, so fall through to
-    // the quick pick rather than blocking pi.
-    if (this._prefersCard(req.options)) {
-      const answered = await this._askViaCard(buildSelectCard(req.id, req));
-      if (answered) return;
-    }
-
-    const items = req.options.map(toOptionPick);
-
-    let picked: string | undefined;
-    try {
-      picked = await new Promise<string | undefined>((resolve) => {
-        const pick = vscode.window.createQuickPick<OptionPick>();
-        pick.title = req.title ?? 'Select an option';
-        pick.items = items;
-        pick.ignoreFocusOut = true;
-        // The explanation lives on `detail`, so let typing filter on it too.
-        pick.matchOnDetail = true;
-
-        let accepted: string | undefined;
-        pick.onDidAccept(() => {
-          accepted = pick.selectedItems[0]?.value;
+  private _askViaQuickPick(
+    id: string,
+    items: OptionPick[],
+    title: string,
+    placeholder: string | undefined,
+    toAnswer: (value: string) => UiDialogAnswerValue,
+  ): Promise<void> {
+    return new Promise<void>((done) => {
+      const pick = vscode.window.createQuickPick<OptionPick>();
+      let withdrawn = false;
+      const attached = this._broker.attach(id, 'native', {
+        withdraw: () => {
+          withdrawn = true;
           pick.hide();
-        });
-        // Fires on accept as well as on dismissal — the single resolve point,
-        // so the promise settles exactly once either way.
-        pick.onDidHide(() => {
-          pick.dispose();
-          resolve(accepted);
-        });
-        pick.show();
+        },
       });
-    } catch {
-      // Quick pick creation should not throw, but guard defensively.
-    }
+      if (!attached) {
+        pick.dispose();
+        done();
+        return;
+      }
+      pick.title = title;
+      if (placeholder !== undefined) pick.placeholder = placeholder;
+      pick.items = items;
+      pick.ignoreFocusOut = true;
+      // The explanation lives on `detail`, so let typing filter on it too.
+      pick.matchOnDetail = true;
 
-    if (this._disposed) return; // transport gone while dialog was open
-
-    if (picked !== undefined) {
-      this._sendResponse({ type: 'extension_ui_response', id: req.id, value: picked });
-    } else {
-      // User dismissed / Escape — pi must still get a response.
-      this._sendResponse({ type: 'extension_ui_response', id: req.id, cancelled: true });
-    }
-  }
-
-  private async _handleConfirm(req: ConfirmRequest): Promise<void> {
-    // pi sends `title` as the headline ("Clear session?") and `message` as the
-    // supporting detail ("All messages will be lost."). In a VS Code modal the
-    // first arg is the bold primary line and `detail` is the smaller text below,
-    // so map title → primary and message → detail. Fall back to whichever is
-    // present when only one is given.
-    const primary = req.title ?? req.message ?? 'Confirm?';
-    const detail = req.title && req.message ? req.message : undefined;
-    let result: string | undefined;
-    try {
-      result = await vscode.window.showWarningMessage(
-        primary,
-        { modal: true, detail },
-        'Yes',
-        'No',
-      );
-    } catch {
-      // Defensive — showWarningMessage should not throw.
-    }
-
-    if (this._disposed) return;
-
-    if (result === 'Yes') {
-      this._sendResponse({ type: 'extension_ui_response', id: req.id, confirmed: true });
-    } else if (result === 'No') {
-      this._sendResponse({ type: 'extension_ui_response', id: req.id, confirmed: false });
-    } else {
-      // Dismissed without selecting — treat as cancelled (pi maps cancel → false for confirm).
-      this._sendResponse({ type: 'extension_ui_response', id: req.id, cancelled: true });
-    }
+      let accepted: string | undefined;
+      pick.onDidAccept(() => {
+        accepted = pick.selectedItems[0]?.value;
+        pick.hide();
+      });
+      // Fires on accept, on dismissal and on being taken back — the single
+      // point where the pick is over, so it answers at most once.
+      pick.onDidHide(() => {
+        pick.dispose();
+        if (!withdrawn) this._settleNative(id, accepted !== undefined ? toAnswer(accepted) : { cancelled: true });
+        done();
+      });
+      pick.show();
+    });
   }
 
   /**
-   * `input` renders as an input box.  Its title is one line and collapses
-   * newlines, so a title built from several blocks — rpiv's multiple choice
-   * sends the question, the option list and "enter the numbers, comma-separated"
-   * as one string — arrives as a single centred run of text.  Everything after
-   * the first block moves to `prompt`, which renders below the box and wraps
-   * without a height limit, so there is no length cap here.  The sender's own
-   * placeholder stays in the box, where the user types.
+   * `confirm` while Remote Control is off: a modal warning, as it always was.
+   *
+   * A modal cannot be taken back — the API takes no cancellation token — so
+   * it is shown only when no phone can answer the question first. Should
+   * Remote Control start while it is open, a phone may still answer; the
+   * modal then stays until clicked, and its click is dropped as late.
    */
-  private async _handleInput(req: InputRequest): Promise<void> {
-    // Multiple choice arrives here, not as a `select`: the sender packs the
-    // question, the numbered option list and "enter the numbers,
-    // comma-separated" into one title.  A successfully parsed option list is
-    // itself the routing signal — no length heuristic is applied.  No quick
-    // input surface in VS Code honours a line break, so the option list always
-    // collapses into one run of text there, and the user is asked to type
-    // numbers for a list they cannot read (design doc §8).  That holds however
-    // short the individual options are, which is why `shouldRouteToCard` (built
-    // for a quick pick's row width) does not apply here.
-    //
-    // The same request shape also carries a sender's free-text follow-up (the
-    // one behind its "Type something." row), which is told apart by the
-    // request's placeholder — see `parseInputDialog`.  It gets a card with a
-    // text field rather than checkboxes: the sender wants prose, and checkboxes
-    // would make it read the reply as free text anyway.
-    if (this._dialogStyle !== 'quickPick') {
-      const card = buildInputCard(req.id, req);
-      if (card) {
-        const answered = await this._askViaCard(card);
-        if (answered) return;
-      }
-    }
-
-    const blocks = req.title === undefined ? undefined : splitTitleBlocks(req.title);
-
-    let value: string | undefined;
+  private async _askViaModal(req: ConfirmRequest): Promise<void> {
+    // pi sends `title` as the headline ("Clear session?") and `message` as the
+    // supporting detail ("All messages will be lost."). In a VS Code modal the
+    // first arg is the bold primary line and `detail` is the smaller text below.
+    const { primary, detail } = confirmText(req);
+    let result: string | undefined;
     try {
-      value = await vscode.window.showInputBox({
-        title: blocks?.head ?? req.title,
-        prompt: blocks?.rest,
-        placeHolder: req.placeholder,
-        ignoreFocusOut: true,
-      });
+      result = await vscode.window.showWarningMessage(primary, { modal: true, detail }, CONFIRM_YES, CONFIRM_NO);
     } catch {
-      // Defensive.
+      // Defensive — showWarningMessage should not throw.
     }
+    if (result === CONFIRM_YES) this._settleNative(req.id, { confirmed: true });
+    else if (result === CONFIRM_NO) this._settleNative(req.id, { confirmed: false });
+    // Dismissed without selecting — treat as cancelled (pi maps cancel → false for confirm).
+    else this._settleNative(req.id, { cancelled: true });
+  }
 
-    if (this._disposed) return;
-
-    if (value !== undefined) {
-      this._sendResponse({ type: 'extension_ui_response', id: req.id, value });
-    } else {
-      this._sendResponse({ type: 'extension_ui_response', id: req.id, cancelled: true });
+  /**
+   * A plain `input` — and any `input` when the card cannot be shown — in an
+   * input box. Its title is one line and collapses newlines, so a title built
+   * from several blocks arrives as a single centred run of text: everything
+   * after the first block moves to `prompt`, which renders below the box and
+   * wraps without a height limit. The sender's own placeholder stays in the
+   * box, where the user types.
+   *
+   * Taken back with a cancellation token (design doc §7.3). A cancelled box
+   * resolves to `undefined`, exactly like the user's Escape, so the token is
+   * what tells them apart: a box that was taken back answers nothing.
+   */
+  private async _askViaInputBox(req: InputRequest): Promise<void> {
+    const cancel = new vscode.CancellationTokenSource();
+    if (!this._broker.attach(req.id, 'native', { withdraw: () => cancel.cancel() })) {
+      cancel.dispose();
+      return;
+    }
+    const blocks = req.title === undefined ? undefined : splitTitleBlocks(req.title);
+    try {
+      let value: string | undefined;
+      try {
+        value = await vscode.window.showInputBox(
+          {
+            title: blocks?.head ?? req.title,
+            prompt: blocks?.rest,
+            placeHolder: req.placeholder,
+            ignoreFocusOut: true,
+          },
+          cancel.token,
+        );
+      } catch {
+        // Defensive.
+      }
+      if (cancel.token.isCancellationRequested) return;
+      this._settleNative(req.id, value !== undefined ? { value } : { cancelled: true });
+    } finally {
+      cancel.dispose();
     }
   }
 
   /**
    * `editor` requests a multi-line editor.  VS Code has no built-in multi-line
    * input box, so we open a temporary document, let the user edit, and read the
-   * text when they confirm via a quick-pick prompt.  This keeps the UI native
-   * and avoids any webview round-trip.
+   * text when they confirm via a quick-pick prompt.
    *
    * The scratch document is backed by a **temp file on disk** (not an untitled
    * doc): an untitled doc is dirty as soon as it has content, and closing a
    * dirty untitled editor pops a "Save changes?" prompt.  A file-backed doc can
    * be reverted to a clean state and then closed silently (see _closeEditorDoc).
    *
-   * Timeouts are handled by `_scheduleRequestTimeout` / `_sendResponse`: pi
-   * auto-resolves on its end after the deadline, and `_sendResponse` suppresses
-   * any late response from the bridge to prevent a protocol double-response.
+   * Taken back (design doc §7.3) — answered on a phone, expired, the agent
+   * gone — the Submit / Cancel prompt is cancelled through its token, and the
+   * document is reverted and closed as on any other exit: what was typed in
+   * it is not the answer any more, and must not ask to be saved.
    */
-  private async _handleEditor(req: EditorRequest): Promise<void> {
+  private async _askViaEditor(req: EditorRequest): Promise<void> {
+    const cancel = new vscode.CancellationTokenSource();
+    if (!this._broker.attach(req.id, 'native', { withdraw: () => cancel.cancel() })) {
+      cancel.dispose();
+      return;
+    }
     // Sanitise the request id for use in a filename (pi ids are uuids, but be
     // defensive against any stray path characters).
     const safeId = req.id.replace(/[^a-zA-Z0-9_-]/g, '_');
     const tmpUri = vscode.Uri.file(path.join(os.tmpdir(), `wingman-editor-${safeId}.txt`));
 
     let doc: vscode.TextDocument | undefined;
+    // Only a document that was put in an editor has an editor to close: one
+    // answered elsewhere while it was opening is never brought to the front.
+    let shown = false;
     try {
       await vscode.workspace.fs.writeFile(tmpUri, Buffer.from(req.prefill ?? '', 'utf8'));
       doc = await vscode.workspace.openTextDocument(tmpUri);
+      // Answered elsewhere while the document was being opened: not shown.
+      if (cancel.token.isCancellationRequested) return;
+      shown = true;
       await vscode.window.showTextDocument(doc, { preview: false });
+      if (cancel.token.isCancellationRequested) return;
 
       // Prompt the user to confirm or cancel via a quick-pick overlay.
-      const action = await vscode.window.showQuickPick(['Submit', 'Cancel'], {
-        title: req.title ?? 'Edit text — choose Submit when done',
-        ignoreFocusOut: true,
-      });
-
-      if (this._disposed) return;
-
-      if (action === 'Submit') {
-        this._sendResponse({ type: 'extension_ui_response', id: req.id, value: doc.getText() });
-      } else {
-        this._sendResponse({ type: 'extension_ui_response', id: req.id, cancelled: true });
-      }
+      const action = await vscode.window.showQuickPick(
+        ['Submit', 'Cancel'],
+        { title: req.title ?? 'Edit text — choose Submit when done', ignoreFocusOut: true },
+        cancel.token,
+      );
+      if (cancel.token.isCancellationRequested) return;
+      this._settleNative(req.id, action === 'Submit' ? { value: doc.getText() } : { cancelled: true });
     } finally {
-      if (doc) await this._closeEditorDoc(doc);
+      cancel.dispose();
+      if (doc && shown) await this._closeEditorDoc(doc);
       // Best-effort temp-file cleanup (the editor is closed by now). The file
       // may never have been created if writeFile threw — ignore that case.
       try {
@@ -842,7 +1089,7 @@ export class UiProtocolBridge implements vscode.Disposable {
    * interaction does not send a double-response.  The handle is cleared on
    * normal response completion via `_clearRequestTimer`.
    */
-  private _scheduleRequestTimeout(req: SelectRequest | ConfirmRequest | InputRequest | EditorRequest): void {
+  private _scheduleRequestTimeout(req: BlockingRequest): void {
     if (!req.timeout || req.timeout <= 0) return;
     const handle = setTimeout(() => {
       if (this._disposed) return; // bridge gone — nothing to do
@@ -850,14 +1097,12 @@ export class UiProtocolBridge implements vscode.Disposable {
       this._outputChannel.appendLine(
         `[UiProtocolBridge] request ${req.id} (${req.method}) timed out after ${req.timeout}ms — late response will be suppressed`,
       );
-      // Withdraw any question card for this request so it stops accepting input
-      // and leaves a note that the question expired.  Settling its promise here
-      // is deliberate: pi has already auto-resolved its own side, and the `null`
-      // marker set above makes `_sendResponse` drop the resulting response.  The
-      // alternative — leaving the promise dangling — would retain the awaiting
-      // frame in `_askViaCard` and risk a late resolve *after* the marker's own
-      // cleanup below, which would then reach pi as a second response.
-      this._provider?.cancelPendingDialog(req.id, 'timeout');
+      // pi has answered its own side. The question is taken back from every
+      // place that shows it — the card leaves a note that it expired, a
+      // dialog in VS Code closes — and the broker gives nobody's answer to
+      // pi any more: a quick pick left open here used to send a second
+      // response once the marker's cleanup below had run.
+      this._broker.expire(req.id);
       // Schedule a secondary cleanup so the null entry doesn't accumulate
       // indefinitely when the user never interacts after the deadline.
       // 10 seconds is generous: if the user responds within that window we

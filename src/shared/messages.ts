@@ -185,7 +185,12 @@ export interface AgentEventMessage {
  */
 export interface PromptRejectedMessage {
   type: 'promptRejected';
-  reason: 'rate-limited' | 'in-flight' | 'too-large' | 'busy' | 'error';
+  /**
+   * Why the prompt did not go to pi. `not-sent` is the phone's own: its
+   * channel could not hand the prompt to the computer at all — the host
+   * never saw it, and never sends this reason (design doc §15.14).
+   */
+  reason: 'rate-limited' | 'in-flight' | 'too-large' | 'busy' | 'error' | 'not-sent';
 }
 
 /**
@@ -347,8 +352,9 @@ export interface UiDialogOption extends Omit<ParsedOption, 'label'> {
 }
 
 /**
- * Sent by UiProtocolBridge when a blocking dialog is routed to the chat instead
- * of a native quick pick / input box.
+ * Sent by UiProtocolBridge when a blocking dialog is shown as a card — in the
+ * chat instead of a native quick pick / input box, and on every phone of
+ * Remote Control whatever VS Code shows (docs/design/remote-control.md §7).
  *
  * Exactly one `UiDialogAnswerMessage` must come back per `id`.  If the webview
  * cannot answer (reload, reset, dispose), the host answers pi itself — a
@@ -368,9 +374,13 @@ export interface UiDialogMessage {
    *    text verbatim.  This is the request behind a sender's "Type something."
    *    row (see `parseInputDialog` in src/shared/dialog-options.ts): the sender
    *    asks for its own text, and the option list it repeats is reference
-   *    material, not a set of choices.
+   *    material, not a set of choices.  A plain `input` — one with no option
+   *    list — is a `text` card too, with no options and its `placeholder`.
+   *  - `confirm` — Yes or No; answering sends `confirmed`.
+   *  - `editor` — a multi-line field that starts with `prefill`; answering
+   *    sends the edited text.
    */
-  kind: 'select' | 'multiSelect' | 'text';
+  kind: 'select' | 'multiSelect' | 'text' | 'confirm' | 'editor';
   /** The question, chip prefix and folded-in previews already removed. */
   question: string;
   /** Short chip label (rpiv's `[REST API file]` prefix), when present. */
@@ -391,20 +401,66 @@ export interface UiDialogMessage {
    * request's placeholder (see `acceptsMultiSelectText`).
    */
   allowsCustomText?: boolean;
+  /** `text` only: the sender's hint for the field — a plain `input`'s placeholder. */
+  placeholder?: string;
+  /** `editor` only: the text the field starts with. */
+  prefill?: string;
+  /**
+   * The question is exact text, not markdown: its spacing is kept and no
+   * character in it means anything.
+   *
+   * Set for the requests VS Code shows in its own dialogs — a short
+   * `select`, a plain `input`, `confirm`, `editor`. Their senders wrote for a
+   * plain-text surface: `bash-restrictions` puts the command it asks about
+   * in the title, and as markdown a `*` or a `_` in it would change what the
+   * user is asked to approve (docs/design/remote-control.md §15.16).
+   */
+  plainText?: boolean;
+  /**
+   * When pi stops waiting for the answer, in epoch milliseconds — the card
+   * shows the time left. Absent when the request has no timeout.
+   */
+  expiresAt?: number;
 }
 
 /**
+ * What a question was answered with — an answer without its id.
+ *
+ * `value` answers every kind but `confirm`; `confirmed` answers `confirm`;
+ * `cancelled` is a dismissal, and answers every kind.
+ */
+export type UiDialogAnswerValue =
+  | { value: string; confirmed?: never; cancelled?: never }
+  | { confirmed: boolean; value?: never; cancelled?: never }
+  | { cancelled: true; value?: never; confirmed?: never };
+
+/**
  * Sent by the host to withdraw a pending question card — pi's own timeout fired,
- * the session was reset, or the agent went away.  The card stops accepting input
- * and collapses to a note that the question expired.  The host has already
- * answered (or deliberately suppressed) the underlying request by this point, so
- * the webview must NOT send an answer for this id afterwards.
+ * the session was reset, the agent went away, or another surface answered it.
+ * The card stops accepting input and collapses to a note that the question
+ * expired.  The host has already answered (or deliberately suppressed) the
+ * underlying request by this point, so the webview must NOT send an answer for
+ * this id afterwards.
  */
 export interface UiDialogCancelMessage {
   type: 'uiDialogCancel';
   id: string;
-  /** Why the card was withdrawn, for the note left in the transcript. */
-  reason: 'timeout' | 'sessionReset' | 'agentStopped';
+  /**
+   * Why the card was withdrawn, for the note left in the transcript.
+   *
+   * `answeredElsewhere` means the question was answered on another surface —
+   * VS Code or a phone, in Remote Control — and this card is only being
+   * withdrawn now. `alreadyAnswered` is the reply to an answer this surface
+   * sent after another surface's had won: the card this surface took for
+   * answered was not, and says so.
+   */
+  reason: 'timeout' | 'sessionReset' | 'agentStopped' | 'answeredElsewhere' | 'alreadyAnswered';
+  /**
+   * `answeredElsewhere` and `alreadyAnswered`: the answer that counts — the
+   * card shows what it was. A long text is cut: the note is a record, not
+   * the answer itself.
+   */
+  answer?: UiDialogAnswerValue;
 }
 
 /**
@@ -524,6 +580,56 @@ export interface CodexMemoryMessage {
 }
 
 /**
+ * A pairing code — the QR code a phone scans to be paired.
+ *
+ * The matrix is computed by the host and drawn by the webview as an SVG: a
+ * `data:` image would mean a CSP change, and injected HTML is not allowed
+ * in the webview at all. A matrix is plain data.
+ *
+ * The card stays in the transcript: the code is part of what happened in
+ * this window. Its **status** changes as the attempt goes on, and the host
+ * re-posts the same id with the new status:
+ *
+ *  - `waiting` — the code is on screen and can be scanned;
+ *  - `requested` — a phone has asked to be paired: the code is spent, and
+ *    the attempt waits for the user's answer and then for the phone to
+ *    confirm that it has its key;
+ *  - `approved` — the phone is paired;
+ *  - `refused` — the user said no;
+ *  - `expired` — the code ran out before the user answered;
+ *  - `cancelled` — Remote Control stopped in this window;
+ *  - `disconnected` — the connection to the relay dropped, and the relay
+ *    forgot the code with it;
+ *  - `failed` — something went wrong; the details are in the output channel.
+ */
+export interface PairingCodeMessage {
+  type: 'pairingCode';
+  /** This pairing attempt's id. The same on every update. */
+  id: string;
+  /** The QR matrix — one string per row, '0' or '1'. */
+  rows: string[];
+  /** The link the QR code carries, shown as text as well. */
+  link: string;
+  /** When the code stops being valid, epoch milliseconds. */
+  expiresAt: number;
+  /** Where the attempt stands. */
+  status: PairingCodeStatus;
+  /** The name the phone asked to be paired under, once it has asked. */
+  deviceName?: string;
+}
+
+/** Where a pairing attempt stands — see {@link PairingCodeMessage}. */
+export type PairingCodeStatus =
+  | 'waiting'
+  | 'requested'
+  | 'approved'
+  | 'refused'
+  | 'expired'
+  | 'cancelled'
+  | 'disconnected'
+  | 'failed';
+
+/**
  * Sent by the host with the chat UI configuration (whether to show the "View
  * Diff" button on completed `edit` tool cards), per the
  * `sqoweWingman.showViewDiffButton` setting. Pushed once on startup, replayed on
@@ -554,6 +660,7 @@ export type HostMessage =
   | SessionMessagesMessage
   | ModelStateMessage
   | ChatConfigMessage
+  | PairingCodeMessage
   | InstructionFilesMessage
   | ClaudeMemoryMessage
   | CodexMemoryMessage
@@ -683,19 +790,21 @@ export interface OpenFolderMessage {
  *    `buildMultiSelectReply`.
  *  - `text` — what the user typed, verbatim.  Not reformatted and not
  *    relabelled: the sender takes this string as the answer itself.
+ *  - `editor` — the edited text, verbatim.
+ *
+ * `confirmed` answers a `confirm` card, and nothing else: Yes is `true`, No is
+ * `false` — pi's own `confirmed` field.
  *
  * `cancelled: true` is the Dismiss control, equivalent to Escape on a quick
  * pick.  Senders treat it as cancelling the entire questionnaire.
  *
- * The two branches share the same `type`, so narrowing is on the presence of
- * `cancelled` rather than on a discriminant.  The `?: never` members make that
+ * The three branches share the same `type`, so narrowing is on the presence of
+ * a field rather than on a discriminant.  The `?: never` members make that
  * exclusivity a compile-time guarantee: an object carrying both `value` and
  * `cancelled` is rejected, so the host's `'cancelled' in answer` branch cannot
  * silently discard a value.
  */
-export type UiDialogAnswerMessage =
-  | { type: 'uiDialogAnswer'; id: string; value: string; cancelled?: never }
-  | { type: 'uiDialogAnswer'; id: string; cancelled: true; value?: never };
+export type UiDialogAnswerMessage = { type: 'uiDialogAnswer'; id: string } & UiDialogAnswerValue;
 
 /**
  * Sent by the webview to report what happened inside a UI interaction that

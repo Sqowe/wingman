@@ -12,7 +12,13 @@ const ctx = await esbuild.context({
   platform: 'node',
   outfile: 'dist/extension.js',
   // vscode is provided at runtime by the extension host — never bundle it.
-  external: ['vscode'],
+  //
+  // `bufferutil` and `utf-8-validate` are the optional native add-ons of
+  // `ws`. They are not installed and must not be: they are native binaries,
+  // and the VSIX is a single universal package. `ws` requires them inside a
+  // try/catch and carries on without them, so leaving the requires external
+  // is exactly what `ws` expects.
+  external: ['vscode', 'bufferutil', 'utf-8-validate'],
   logLevel: 'info',
 });
 

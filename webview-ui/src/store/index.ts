@@ -7,8 +7,10 @@
 
 import { create } from 'zustand';
 import type { RpcEvent } from '../../../src/agent/transport';
-import type { PiCommand, ModelState, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogOption, SessionStats } from '../../../src/shared/messages';
+import type { PiCommand, ModelState, InstructionFilesInfo, AgentMemoryInfo, UiDialogMessage, UiDialogCancelMessage, UiDialogAnswerValue, UiDialogOption, SessionStats, PairingCodeMessage, PairingCodeStatus } from '../../../src/shared/messages';
 import { buildMultiSelectReply } from '../../../src/shared/dialog-options';
+import { MAX_DIALOG_ANSWER_CHARS, MAX_EDITOR_ANSWER_CHARS } from '../../../src/shared/limits';
+import { REMOTE_TRANSCRIPT_CUT_ROLE } from '../../../src/shared/remote-allow-list';
 
 // ─── Domain types ─────────────────────────────────────────────────────────────
 
@@ -48,6 +50,16 @@ export interface ToolRunItem {
   details: Record<string, unknown> | null;
   isError: boolean;
   isComplete: boolean;
+  /**
+   * A card restored from the transcript whose `toolResult` has not arrived.
+   *
+   * A restored card is `isComplete` — it is history — but while its result
+   * is missing, the tool may still be running: a transcript read in the
+   * middle of a turn holds the call and not yet its result. Only such a card,
+   * or one that is still running, is taken over by a `tool_execution_start`
+   * for the same call.
+   */
+  awaitingResult?: boolean;
   /** Set when a diff open or apply operation fails for this tool card. */
   diffError: string | null;
 }
@@ -75,30 +87,56 @@ export interface QuestionCardItem {
   itemKind: 'question';
   /** pi's request id. Opaque here; echoed back so the host can correlate. */
   id: string;
-  kind: 'select' | 'multiSelect' | 'text';
+  kind: UiDialogMessage['kind'];
   question: string;
   header?: string;
   options: UiDialogOption[];
   instructions?: string;
   /** `multiSelect` only: the card offers a field for the user's own text. */
   allowsCustomText?: boolean;
+  /** `text` only: the sender's hint for the field — a plain `input`'s placeholder. */
+  placeholder?: string;
+  /**
+   * The question is exact text, not markdown — a question VS Code shows in
+   * its own dialog, such as a permission prompt with the command it asks
+   * about (design doc §15.16).
+   */
+  plainText?: boolean;
+  /** When pi stops waiting for the answer, in epoch milliseconds. */
+  expiresAt?: number;
   /**
    * `open`      — awaiting the user; the only state that accepts input.
    * `answered`  — the user chose; `answer` holds what was sent.
    * `dismissed` — the user declined, cancelling the sender's questionnaire.
-   * `withdrawn` — the host took it back (timeout / reset / agent stopped).
+   * `withdrawn` — the host took it back (timeout / reset / agent stopped, or
+   *               another surface answered it — first, or before this one).
    */
   status: 'open' | 'answered' | 'dismissed' | 'withdrawn';
   /** Why the host withdrew the card. Only set when `status` is `'withdrawn'`. */
-  withdrawnReason?: 'timeout' | 'sessionReset' | 'agentStopped';
+  withdrawnReason?: UiDialogCancelMessage['reason'];
+  /**
+   * The phone could not hand the last answer to the computer: the card is
+   * open again, and says so (design doc §15.14). Shown only while open.
+   */
+  notSent?: boolean;
   /**
    * What was sent back, kept for the transcript record. For `select` this is the
    * chosen option's `raw`; for `multiSelect`, the comma-separated indices; for
-   * `text`, the answer the user typed.
+   * `text` and `editor`, the text the user wrote.
    */
   answer?: string;
+  /** `confirm` only: the Yes (true) or No (false) that was sent back. */
+  confirmed?: boolean;
   /**
-   * The text typed so far — the answer on a `text` card, or the own-text field
+   * The answer that counts, given on another surface — VS Code or a phone.
+   * Set on a card withdrawn as `answeredElsewhere` or `alreadyAnswered`, so
+   * that the record shows what the question was answered with (design doc
+   * §7.2). A long text arrives cut.
+   */
+  outcome?: UiDialogAnswerValue;
+  /**
+   * The text typed so far — the answer on a `text` card, the text of an
+   * `editor` card (it starts as the sender's prefill), or the own-text field
    * on a `multiSelect` card with `allowsCustomText`.
    *
    * Held in the store rather than in the component: the transcript is
@@ -140,7 +178,49 @@ export interface SummaryItem {
   timestamp: number;
 }
 
-export type ChatItem = UserItem | AssistantItem | ToolRunItem | SystemItem | QuestionCardItem | SummaryItem;
+/**
+ * A pairing code — the QR code a phone scans to be paired.
+ *
+ * The host owns the attempt: it sends the matrix, and the same id again
+ * when the attempt moves on — the phone asked, the user approved, refused,
+ * or the code ran out. The card stays in the transcript: the code is part of
+ * what happened in this window.
+ *
+ * A card that is still **live** — the code can be scanned, or a phone is
+ * being paired with it — is not part of the conversation, and it survives a
+ * new session or a switch to another one: the code is still valid, and the
+ * user may be about to scan it.
+ */
+export interface PairingCardItem {
+  itemKind: 'pairing';
+  /** The pairing attempt's id. */
+  id: string;
+  /** The QR matrix — one string per row, '0' or '1'. */
+  rows: string[];
+  /** The link the QR code carries. */
+  link: string;
+  /** When the code stops being valid, epoch milliseconds. */
+  expiresAt: number;
+  /** Where the attempt stands. */
+  status: PairingCodeStatus;
+  /** The name the phone asked to be paired under, once it has asked. */
+  deviceName?: string;
+  timestamp: number;
+}
+
+/** Whether a pairing card is still live: its code can be scanned, or is in use. */
+function isLivePairingCard(item: ChatItem): item is PairingCardItem {
+  return item.itemKind === 'pairing' && (item.status === 'waiting' || item.status === 'requested');
+}
+
+export type ChatItem =
+  | UserItem
+  | AssistantItem
+  | ToolRunItem
+  | SystemItem
+  | QuestionCardItem
+  | PairingCardItem
+  | SummaryItem;
 
 // ── Restoring a stored session into ChatItems ───────────────────────
 //
@@ -151,6 +231,21 @@ export type ChatItem = UserItem | AssistantItem | ToolRunItem | SystemItem | Que
 // ToolRunItem cards, and the matching `toolResult` message fills in each
 // card's output. `bashExecution` messages (from pi's `bash` RPC command)
 // render as completed bash cards.
+
+/**
+ * The last tool card for a call id — the one a run's events belong to.
+ *
+ * A provider may reuse call ids across turns, and a run that reuses one
+ * has a card of its own: its updates and its end go to that card, not to
+ * the finished card of an earlier turn.
+ */
+function lastToolCard(items: ChatItem[], callId: string): ToolRunItem | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item?.itemKind === 'tool' && item.toolCallId === callId) return item;
+  }
+  return undefined;
+}
 
 /** Build a completed ToolRunItem from an assistant `toolCall` content block. */
 function toolCallBlockToItem(block: Record<string, unknown>): ToolRunItem {
@@ -165,6 +260,7 @@ function toolCallBlockToItem(block: Record<string, unknown>): ToolRunItem {
     diffError: null,
     isError: false,
     isComplete: true, // historical tool calls are always complete
+    awaitingResult: true, // until the matching toolResult arrives
   };
 }
 
@@ -187,6 +283,21 @@ function appendAgentMessage(
     const content = msg['content'];
     const text = typeof content === 'string' ? content : extractTextFromContent(content);
     items.push({ itemKind: 'user', id: nextId(), text, timestamp });
+    return;
+  }
+
+  // The phone's transcript leaves the oldest messages out when it is too
+  // long to send, and says so in their place (remote-allow-list.ts).
+  if (role === REMOTE_TRANSCRIPT_CUT_ROLE) {
+    const omitted = typeof msg['omitted'] === 'number' ? msg['omitted'] : 0;
+    items.push({
+      itemKind: 'system',
+      id: nextId(),
+      text:
+        `${omitted} earlier message${omitted === 1 ? '' : 's'} of this conversation ` +
+        `${omitted === 1 ? 'is' : 'are'} not shown on the phone — the whole conversation is in VS Code.`,
+      level: 'info',
+    });
     return;
   }
 
@@ -230,6 +341,7 @@ function appendAgentMessage(
     if (card) {
       // Mutate the already-pushed card in place (same object reference).
       card.finalOutput = output;
+      card.awaitingResult = false;
       card.isError = isError;
       if (details) card.details = details;
     } else {
@@ -294,6 +406,7 @@ export interface UiWidget {
  */
 export type UiDialogAnswer =
   | { id: string; value: string }
+  | { id: string; confirmed: boolean }
   | { id: string; cancelled: true };
 
 interface ChatState {
@@ -372,6 +485,13 @@ interface ChatState {
 interface ChatActions {
   /** Append a user message immediately when the user presses Send. */
   addUserMessage: (text: string, imageCount?: number) => void;
+  /**
+   * Show a pairing code, or update the one already shown.
+   *
+   * The host sends the same id again as the attempt moves on, so the card is
+   * replaced in place rather than added again.
+   */
+  addPairingCard: (card: PairingCodeMessage) => void;
   /** Collapse / expand a thinking block. */
   toggleThinking: (itemId: string, blockIndex: number) => void;
   /** Set a diff error on a tool card (from host diffError message). */
@@ -387,6 +507,12 @@ interface ChatActions {
    * host re-posts open cards when the webview reloads.
    */
   addQuestionCard: (dialog: UiDialogMessage) => void;
+  /**
+   * The answer to a card did not reach the computer — the phone's channel
+   * could not send it. The card is open again, with what was picked or typed
+   * kept, so that it can be answered again.
+   */
+  reopenQuestionCard: (id: string) => void;
   /** Toggle one option on a multiSelect card. No-op unless the card is open. */
   toggleQuestionOption: (id: string, index: number) => void;
   /**
@@ -400,6 +526,8 @@ interface ChatActions {
    * No-op unless the card is open, so a double click cannot answer twice.
    */
   answerQuestionCard: (id: string, value: string) => void;
+  /** Answer a `confirm` card Yes (true) or No (false). No-op unless it is open. */
+  answerQuestionConfirm: (id: string, confirmed: boolean) => void;
   /**
    * Submit a multiSelect card: comma-separated indices, plus the own-text
    * field's draft after `; ` when the card offers one and it is not blank.
@@ -417,18 +545,32 @@ interface ChatActions {
   /** Expand or collapse the reference option list on a `text` card. */
   setQuestionReferenceExpanded: (id: string, expanded: boolean) => void;
   /**
-   * Submit a free-text answer typed on a `text` card.
+   * Submit the text written on a `text` or `editor` card.
    *
    * The text goes to the sender verbatim — it *is* the answer, not a reference
-   * to an option. A blank answer is not sent: the sender behind a "Type
-   * something." row reads an empty reply as "go back to the options" and
-   * re-asks the question, so sending one would silently reopen it.
+   * to an option. A blank answer is not sent on a card the sender drew from an
+   * option list: the sender behind a "Type something." row reads an empty reply
+   * as "go back to the options" and re-asks the question, so sending one would
+   * silently reopen it. A plain `input` (`plainText`) and an `editor` take an
+   * empty text, as VS Code's own input box and editor do. A text longer than
+   * the host would take is not sent either.
    */
   submitQuestionText: (id: string, text: string) => void;
   /** Dismiss a card, cancelling the sender's whole questionnaire. */
   dismissQuestionCard: (id: string) => void;
-  /** Mark a card withdrawn by the host; sends nothing (the host already settled it). */
-  withdrawQuestionCard: (id: string, reason: 'timeout' | 'sessionReset' | 'agentStopped') => void;
+  /**
+   * Mark a card withdrawn by the host; sends nothing (the host already settled
+   * it). `answer` is the answer that counts, when another surface gave it.
+   *
+   * Only an open card is withdrawn — except for `alreadyAnswered`, which is
+   * the reply to this surface's own answer: the card took itself for answered,
+   * and was not.
+   */
+  withdrawQuestionCard: (
+    id: string,
+    reason: UiDialogCancelMessage['reason'],
+    answer?: UiDialogAnswerValue,
+  ) => void;
   /** Expand or collapse an answered card's full option list. */
   setQuestionCardExpanded: (id: string, expanded: boolean) => void;
   /** Drop the queued answers App.tsx has just posted. */
@@ -499,6 +641,27 @@ function extractTextFromContent(content: unknown): string {
     .join('');
 }
 
+/**
+ * A user turn from pi's record of a user message — the transcript's, or the
+ * echo of a prompt typed on the other surface.
+ */
+function userItemFrom(msg: Record<string, unknown>): UserItem | undefined {
+  const content = msg['content'];
+  const text = typeof content === 'string' ? content : extractTextFromContent(content);
+  const imageCount = Array.isArray(content)
+    ? content.filter((c) => typeof c === 'object' && c !== null && (c as { type?: unknown }).type === 'image').length
+    : 0;
+  if (!text && imageCount === 0) return undefined;
+  const timestamp = typeof msg['timestamp'] === 'number' ? msg['timestamp'] : Date.now();
+  return {
+    itemKind: 'user',
+    id: nextId(),
+    text,
+    ...(imageCount ? { imageCount } : {}),
+    timestamp,
+  };
+}
+
 function applyEvent(state: ChatState, event: RpcEvent): void {
   switch (event.type) {
     case 'agent_start':
@@ -512,6 +675,16 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
 
     case 'message_start': {
       const msg = event.message as { role?: string; timestamp?: number } | undefined;
+      if (msg?.role === 'user') {
+        // A prompt typed on the other surface — the phone, or VS Code on the
+        // phone — shown from pi's own record of it. The host does not send a
+        // surface pi's echo of its own prompt: that one is on screen from
+        // the moment it was sent (design doc §15.14).
+        state.items = state.items.filter((i) => i.itemKind !== 'summary');
+        const user = userItemFrom(event.message as Record<string, unknown>);
+        if (user) state.items.push(user);
+        break;
+      }
       if (msg?.role === 'assistant') {
         const id = nextId();
         state._currentAssistantId = id;
@@ -629,6 +802,40 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
     }
 
     case 'tool_execution_start': {
+      // A card for this call may already be there: a transcript restored in
+      // the middle of a turn holds the assistant's `toolCall` block, and it
+      // renders as a card before the tool's own events arrive. The run
+      // takes that card over rather than adding a second one beside it.
+      //
+      // Only an unfinished card is taken over — one that is still running,
+      // or one restored from the transcript whose result has not arrived —
+      // and only the last one: a provider that reuses call ids across turns
+      // must not have a finished card of an earlier turn reopened, whether
+      // it ended with output or without.
+      const callId = String(event.toolCallId ?? '');
+      let existing = -1;
+      if (callId) {
+        for (let i = state.items.length - 1; i >= 0; i--) {
+          const item = state.items[i];
+          if (item?.itemKind !== 'tool' || item.toolCallId !== callId) continue;
+          if (!item.isComplete || item.awaitingResult === true) existing = i;
+          break;
+        }
+      }
+      if (existing !== -1) {
+        const card = state.items[existing] as ToolRunItem;
+        state.items[existing] = {
+          ...card,
+          toolName: String(event.toolName ?? card.toolName),
+          args: (event.args as Record<string, unknown>) ?? card.args,
+          partialOutput: '',
+          finalOutput: null,
+          isError: false,
+          isComplete: false,
+          awaitingResult: false,
+        };
+        break;
+      }
       const run: ToolRunItem = {
         itemKind: 'tool',
         toolCallId: String(event.toolCallId ?? ''),
@@ -646,10 +853,7 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
     }
 
     case 'tool_execution_update': {
-      const run = state.items.find(
-        (i): i is ToolRunItem =>
-          i.itemKind === 'tool' && i.toolCallId === String(event.toolCallId ?? ''),
-      );
+      const run = lastToolCard(state.items, String(event.toolCallId ?? ''));
       if (!run) break;
       // partialResult.content is accumulated (not a delta) — replace, not append.
       const partial = event.partialResult as { content?: unknown } | undefined;
@@ -658,16 +862,16 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
     }
 
     case 'tool_execution_end': {
-      const run = state.items.find(
-        (i): i is ToolRunItem =>
-          i.itemKind === 'tool' && i.toolCallId === String(event.toolCallId ?? ''),
-      );
+      const run = lastToolCard(state.items, String(event.toolCallId ?? ''));
       if (!run) break;
       const result = event.result as { content?: unknown; details?: Record<string, unknown> } | null;
       run.finalOutput = result ? extractTextFromContent(result.content) : null;
       run.details = result?.details ?? null;
       run.isError = Boolean(event.isError);
       run.isComplete = true;
+      // The result is here — a restored card that waited for it does not
+      // wait any more, however it got it.
+      run.awaitingResult = false;
       break;
     }
 
@@ -724,6 +928,25 @@ function applyEvent(state: ChatState, event: RpcEvent): void {
 
 // ─── Store ────────────────────────────────────────────────────────────────────
 
+/**
+ * Whether a written answer may be empty.
+ *
+ * A plain `input` and an `editor` take an empty text, as VS Code's own input
+ * box and editor do. A `text` card drawn from an option list does not: its
+ * sender reads an empty reply as "go back to the options".
+ */
+export function acceptsEmptyText(card: Pick<QuestionCardItem, 'kind' | 'plainText'>): boolean {
+  return card.kind === 'editor' || card.plainText === true;
+}
+
+/**
+ * The longest written answer the host takes for a card — an editor's text is
+ * the text it was given, edited, and may be far longer than any other answer.
+ */
+export function answerLimitOf(card: Pick<QuestionCardItem, 'kind'>): number {
+  return card.kind === 'editor' ? MAX_EDITOR_ANSWER_CHARS : MAX_DIALOG_ANSWER_CHARS;
+}
+
 export const useChatStore = create<ChatState & ChatActions>()((set) => ({
   items: [],
   transcriptEpoch: 0,
@@ -743,6 +966,31 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
   instructionFiles: undefined,
   claudeMemory: undefined,
   codexMemory: undefined,
+
+  // ── Pairing cards ────────────────────────────────────────────────
+
+  addPairingCard: (card: PairingCodeMessage) =>
+    set((state) => {
+      const existing = state.items.find(
+        (i) => i.itemKind === 'pairing' && i.id === card.id,
+      );
+      const next: PairingCardItem = {
+        itemKind: 'pairing',
+        id: card.id,
+        rows: [...card.rows],
+        link: card.link,
+        expiresAt: card.expiresAt,
+        status: card.status,
+        ...(card.deviceName !== undefined ? { deviceName: card.deviceName } : {}),
+        timestamp: existing && existing.itemKind === 'pairing' ? existing.timestamp : Date.now(),
+      };
+      if (!existing) return { items: [...state.items, next] };
+      // The same attempt, further along: the card is replaced in place, so
+      // the transcript does not grow a second copy of the same code.
+      return {
+        items: state.items.map((item) => (item === existing ? next : item)),
+      };
+    }),
 
   addUserMessage: (text, imageCount) =>
     set((state) => ({
@@ -807,6 +1055,11 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
         options: [...dialog.options],
         ...(dialog.instructions !== undefined ? { instructions: dialog.instructions } : {}),
         ...(dialog.allowsCustomText ? { allowsCustomText: true } : {}),
+        ...(dialog.placeholder !== undefined ? { placeholder: dialog.placeholder } : {}),
+        ...(dialog.plainText ? { plainText: true } : {}),
+        ...(dialog.expiresAt !== undefined ? { expiresAt: dialog.expiresAt } : {}),
+        // An editor's field starts with the text it was given.
+        ...(dialog.kind === 'editor' ? { draft: dialog.prefill ?? '' } : {}),
         status: 'open',
         selected: [],
         expanded: false,
@@ -814,6 +1067,18 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       };
       return { items: [...state.items, card] };
     }),
+
+  reopenQuestionCard: (id: string) =>
+    set((state) => ({
+      items: state.items.map((item) => {
+        if (item.itemKind !== 'question' || item.id !== id) return item;
+        // Only a card this surface settled itself: one the host withdrew is
+        // closed for good.
+        if (item.status !== 'answered' && item.status !== 'dismissed') return item;
+        const { answer: _answer, confirmed: _confirmed, ...rest } = item;
+        return { ...rest, status: 'open', notSent: true };
+      }),
+    })),
 
   toggleQuestionOption: (id: string, index: number) =>
     set((state) => ({
@@ -850,6 +1115,23 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       };
     }),
 
+  answerQuestionConfirm: (id: string, confirmed: boolean) =>
+    set((state) => {
+      const card = state.items.find(
+        (i): i is QuestionCardItem => i.itemKind === 'question' && i.id === id,
+      );
+      // pi takes exactly one response, so a second answer must never be queued.
+      if (!card || card.status !== 'open' || card.kind !== 'confirm') return {};
+      return {
+        items: state.items.map((item) =>
+          item.itemKind === 'question' && item.id === id
+            ? { ...item, status: 'answered' as const, confirmed }
+            : item,
+        ),
+        pendingDialogAnswers: [...state.pendingDialogAnswers, { id, confirmed }],
+      };
+    }),
+
   submitQuestionSelection: (id: string) =>
     set((state) => {
       const card = state.items.find(
@@ -877,7 +1159,10 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       items: state.items.map((item) => {
         if (item.itemKind !== 'question' || item.id !== id) return item;
         if (item.status !== 'open') return item;
-        const hasField = item.kind === 'text' || (item.kind === 'multiSelect' && item.allowsCustomText === true);
+        const hasField =
+          item.kind === 'text' ||
+          item.kind === 'editor' ||
+          (item.kind === 'multiSelect' && item.allowsCustomText === true);
         if (!hasField) return item;
         return { ...item, draft: text };
       }),
@@ -897,9 +1182,13 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       const card = state.items.find(
         (i): i is QuestionCardItem => i.itemKind === 'question' && i.id === id,
       );
-      if (!card || card.status !== 'open' || card.kind !== 'text') return {};
-      // Whitespace is not an answer (see the action's doc comment).
-      if (text.trim().length === 0) return {};
+      if (!card || card.status !== 'open') return {};
+      if (card.kind !== 'text' && card.kind !== 'editor') return {};
+      // Whitespace is not an answer to a card drawn from an option list (see
+      // the action's doc comment); a plain input and an editor take it.
+      if (!acceptsEmptyText(card) && text.trim().length === 0) return {};
+      // The host would refuse it, and the card would stay answered here.
+      if (text.length > answerLimitOf(card)) return {};
       return {
         items: state.items.map((item) =>
           item.itemKind === 'question' && item.id === id
@@ -926,14 +1215,27 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       };
     }),
 
-  withdrawQuestionCard: (id: string, reason: 'timeout' | 'sessionReset' | 'agentStopped') =>
+  withdrawQuestionCard: (
+    id: string,
+    reason: UiDialogCancelMessage['reason'],
+    answer?: UiDialogAnswerValue,
+  ) =>
     set((state) => ({
       // No answer is queued: the host settled the request before telling us, so
       // replying would risk a second response reaching pi.
       items: state.items.map((item) => {
         if (item.itemKind !== 'question' || item.id !== id) return item;
-        if (item.status !== 'open') return item; // already settled; leave the record
-        return { ...item, status: 'withdrawn' as const, withdrawnReason: reason };
+        // A card this surface answered stays its record — unless the host says
+        // the answer came second: then what counts is the other surface's.
+        const lost = reason === 'alreadyAnswered' && (item.status === 'answered' || item.status === 'dismissed');
+        if (item.status !== 'open' && !lost) return item;
+        const { answer: _answer, confirmed: _confirmed, notSent: _notSent, ...rest } = item;
+        return {
+          ...rest,
+          status: 'withdrawn' as const,
+          withdrawnReason: reason,
+          ...(answer ? { outcome: answer } : {}),
+        };
       }),
     })),
 
@@ -1036,7 +1338,9 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
       // protocol state is cleared. Spreading `state` makes this preservation
       // explicit rather than relying on Zustand's partial-merge default.
       ...state,
-      items: [],
+      // A live pairing card is not part of the conversation: the code is
+      // still valid, and it stays on screen.
+      items: state.items.filter(isLivePairingCard),
       // The transcript was replaced: the rows the message list measured are
       // gone.
       transcriptEpoch: state.transcriptEpoch + 1,
@@ -1065,7 +1369,9 @@ export const useChatStore = create<ChatState & ChatActions>()((set) => ({
         }
       }
       return {
-        items,
+        // A live pairing card is not part of the conversation: it follows the
+        // restored transcript, so that a code still on offer is not lost.
+        items: [...items, ...state.items.filter(isLivePairingCard)],
         // The transcript was replaced: the rows the message list measured are
         // gone.
         transcriptEpoch: state.transcriptEpoch + 1,

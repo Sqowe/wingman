@@ -11,6 +11,7 @@ import type { ChatItem, UserItem } from '../store';
 import { AssistantBlock } from './AssistantBlock';
 import { ToolCard } from './ToolCard';
 import { QuestionCard } from './QuestionCard';
+import { PairingCard } from './PairingCard';
 import { SessionSummaryCard } from './SessionSummaryCard';
 import { splitUserMessage } from '../lib/skill-blocks';
 import { CollapsibleText } from './CollapsibleText';
@@ -40,6 +41,7 @@ const AT_BOTTOM_SLACK_PX = 60;
 function keyOf(item: ChatItem): string {
   if (item.itemKind === 'tool') return `tool-${item.toolCallId}`;
   if (item.itemKind === 'question') return `question-${item.id}`;
+  if (item.itemKind === 'pairing') return `pairing-${item.id}`;
   return item.id;
 }
 
@@ -364,6 +366,9 @@ function ItemRenderer({ item }: { item: ChatItem }) {
 
     case 'question':
       return <QuestionCard item={item} />;
+
+    case 'pairing':
+      return <PairingCard item={item} />;
 
     case 'system':
       return (

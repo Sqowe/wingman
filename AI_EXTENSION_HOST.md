@@ -111,6 +111,57 @@ sits; this file is the coding contract. RPC protocol rules live in [AI_PI_RPC.md
   the "before" is reconstructed by inverting the patch (`invertPatch`). There is no apply step.
 - Don't re-implement diff rendering in the host — VS Code owns it.
 
+## Remote Control (`src/remote/**`)
+
+The host's side of **Remote Control** — continuing the session that is open in VS Code from a phone
+or another browser, through a relay the user runs themselves. The design is
+[docs/design/remote-control.md](docs/design/remote-control.md); the wire contract with the relay
+is described in full in the **relay repository's** `docs/protocol.md`, and `src/shared/remote-envelope.ts`
+is a copy of it, kept in step by hand (the two repositories cannot import each other).
+
+- **The modules.** `relay-client.ts` speaks the outer envelope over one socket and reports what
+  happened; `remote-session.ts` owns the room, the backoff and the policy — which failures are
+  retried and which are not; `remote-manager.ts` owns the window's session, the token and the
+  status-bar item; `machine-id.ts` owns the id every window of a profile shares;
+  `settings.ts` owns the reading and the normalisation of the `sqoweWingman.remote.*` settings;
+  `pairing.ts`, `device-store.ts` and `store-lock.ts` own pairing and the device list shared by all
+  windows; `view-hub.ts` owns the **phones'** side — the fan-out, the allow-lists, the batching and
+  the catch-up; `device-session.ts` owns the crypto of one phone's session; `catchup-buffer.ts` owns
+  the events of the turn that is running; `ui-bundle.ts` owns the phone page's UI. `push-store.ts`,
+  `push-policy.ts`, `push-sender.ts` and `push-notifier.ts` own subscriptions, the decision to send,
+  bounded delivery and host wiring. A module does one thing, and *policy* lives above *transport*.
+  Dialog questions themselves belong to `src/ui-protocol/dialog-broker.ts`, not to a relay module.
+- **The allow-list is shared, and it is the whole of the phone's narrowness.** What a phone may
+  see and what it may say live in `src/shared/remote-allow-list.ts` — in `src/shared/`, so that
+  the host and the phone use the same one. Everything that is not on the list is dropped and
+  logged; a message that acts on the computer never reaches a phone.
+- **The phone's stream is the phone's own.** The events are batched into one frame about every
+  50 ms, and a tool's output is cut for the phone — the cut is marked in the text, and the full
+  output stays in VS Code. A frame that would not fit is **split**, never truncated: a truncated
+  frame is a corrupt frame.
+- **The master switch is off by default, and it is absolute.** With
+  `sqoweWingman.remote.enabled` off, no code in `src/remote/` runs: no connection, no command, no
+  status-bar item. The settings of the feature are **application-scoped**, so a repository's
+  `.vscode/settings.json` can never redirect the relay or switch the feature on.
+- **Secrets stay in `SecretStorage`.** The relay token, device keys, push subscriptions and VAPID
+  keys are never written to settings or logged, and the token is never put into a URL. Nothing in
+  `src/remote/` logs a ciphertext. Device-list writes use the store lock; revocation and
+  subscription deletion must reach every window.
+- **The room id is kept across reconnects** (§5.4): a network change or a sleep must not look like
+  a new window to the relay, and to the phone. A new room id is created only when Remote Control
+  starts in a window.
+- **Every connection sends `open` and then `devices`.** The relay admits phones only while a window
+  that has announced the device list *on its current connection* is connected.
+- **Keep-alive uses protocol pings, never application messages** — an application message is a
+  request on the Cloudflare free plan, and a ping is not.
+- **Push is narrow and confirmed.** Notifications contain only the room name and whether the agent
+  needs an answer or finished; send only while the VS Code window is unfocused and no phone is
+  visible. The computer's stored subscription is the record of "on": the phone shows off only after
+  the host confirms deletion. Never put question, command, transcript or token text in a push.
+- **The mock relay enforces exactly the real relay's rules** — neither weaker nor stricter. A
+  change to `src/remote/mock-relay.ts` that makes it laxer is a change to the contract, and the
+  relay repository has to be changed in the same round.
+
 ## Security & robustness
 
 - Honor pi's **project-trust** gate before loading project `.pi/` resources.

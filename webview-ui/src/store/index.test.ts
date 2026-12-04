@@ -20,6 +20,7 @@ import type {
   UserItem,
 } from './index';
 import type { UiDialogMessage, SessionStats } from '../../../src/shared/messages';
+import { MAX_DIALOG_ANSWER_CHARS } from '../../../src/shared/limits';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -289,6 +290,120 @@ describe('tool execution', () => {
   it('initialises diffError to null on tool_execution_start', () => {
     dispatch({ type: 'tool_execution_start', toolCallId: 'd', toolName: 'edit', args: {} });
     expect(onlyTool().diffError).toBeNull();
+  });
+
+  it('takes over the card a restored transcript drew for a running call', () => {
+    // A transcript read in the middle of a turn holds the assistant's
+    // `toolCall` block, and draws a card for it; the tool's own events
+    // arrive after it. The run takes that card over — one card, not two
+    // (Remote Control catch-up, §6.3).
+    useChatStore.getState().setMessages([
+      { role: 'user', content: 'run it', timestamp: 1 },
+      {
+        role: 'assistant',
+        timestamp: 2,
+        content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'sleep 9' } }],
+      },
+    ]);
+    dispatch({ type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: { command: 'sleep 9' } });
+    expect(onlyTool().isComplete).toBe(false);
+    dispatch({
+      type: 'tool_execution_end',
+      toolCallId: 'c1',
+      toolName: 'bash',
+      result: { content: textContent('done') },
+      isError: false,
+    });
+    const tool = onlyTool();
+    expect(tool.isComplete).toBe(true);
+    expect(tool.finalOutput).toBe('done');
+  });
+
+  it('does not reopen a finished card that shares the call id', () => {
+    // A finished card has its output: a later run that reuses the id gets a
+    // card of its own.
+    dispatch(
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+      { type: 'tool_execution_end', toolCallId: 'c1', result: { content: textContent('first') }, isError: false },
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+    );
+    const tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools).toHaveLength(2);
+    expect(tools[0]!.finalOutput).toBe('first');
+    expect(tools[1]!.isComplete).toBe(false);
+  });
+
+  it('does not reopen a finished card that ended without output', () => {
+    // A run that ended with no result has no output — and it is finished
+    // all the same: a later run that reuses the id gets a card of its own.
+    dispatch(
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+      { type: 'tool_execution_end', toolCallId: 'c1', result: null, isError: true },
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+    );
+    const tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools).toHaveLength(2);
+    expect(tools[0]!.isComplete).toBe(true);
+    expect(tools[0]!.finalOutput).toBeNull();
+    expect(tools[1]!.isComplete).toBe(false);
+  });
+
+  it('does not take over a restored card whose result is there', () => {
+    // A restored call with its result is history, not a run that is going.
+    useChatStore.getState().setMessages([
+      {
+        role: 'assistant',
+        timestamp: 2,
+        content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }],
+      },
+      { role: 'toolResult', toolCallId: 'c1', content: [], isError: false, timestamp: 3 },
+    ]);
+    dispatch({ type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} });
+    const tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools).toHaveLength(2);
+    expect(tools[0]!.isComplete).toBe(true);
+  });
+
+  it('does not take over a restored card that got its result from the end event', () => {
+    // A restored call whose run's start was not seen: its end arrives
+    // alone, and the card is finished with it.
+    useChatStore.getState().setMessages([
+      {
+        role: 'assistant',
+        timestamp: 2,
+        content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }],
+      },
+    ]);
+    dispatch(
+      { type: 'tool_execution_end', toolCallId: 'c1', result: { content: textContent('first') }, isError: false },
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+    );
+    const tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools).toHaveLength(2);
+    expect(tools[0]!.finalOutput).toBe('first');
+    expect(tools[1]!.isComplete).toBe(false);
+  });
+
+  it('gives a run that reuses a call id its own updates and its end', () => {
+    dispatch(
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+      { type: 'tool_execution_end', toolCallId: 'c1', result: { content: textContent('first') }, isError: false },
+      { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} },
+      { type: 'tool_execution_update', toolCallId: 'c1', partialResult: { content: textContent('so far') } },
+    );
+    let tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    expect(tools[1]!.partialOutput).toBe('so far');
+    dispatch({
+      type: 'tool_execution_end',
+      toolCallId: 'c1',
+      result: { content: textContent('second') },
+      isError: false,
+    });
+    tools = items().filter((i): i is ToolRunItem => i.itemKind === 'tool');
+    // The earlier card keeps its own output.
+    expect(tools[0]!.finalOutput).toBe('first');
+    expect(tools[1]!.finalOutput).toBe('second');
+    expect(tools[1]!.isComplete).toBe(true);
   });
 });
 
@@ -1180,6 +1295,104 @@ describe('question cards', () => {
     expect(onlyCard().withdrawnReason).toBeUndefined();
   });
 
+  // ── Every question on every surface (remote-control.md §7) ──────────────
+
+  it('keeps what a card needs to draw a question VS Code shows in its own dialog', () => {
+    useChatStore.getState().addQuestionCard({
+      type: 'uiDialog',
+      id: 'p',
+      kind: 'text',
+      question: 'Suggest an alternative approach',
+      options: [],
+      plainText: true,
+      placeholder: 'e.g. "read the file"',
+      expiresAt: 1_000,
+    });
+    expect(onlyCard()).toMatchObject({ plainText: true, placeholder: 'e.g. "read the file"', expiresAt: 1_000 });
+  });
+
+  it('starts an editor card\'s text with the sender\'s prefill', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'e', kind: 'editor', question: 'Edit', options: [], prefill: 'a\nb' });
+    expect(onlyCard().draft).toBe('a\nb');
+    useChatStore.getState().setQuestionDraft('e', 'a\nb\nc');
+    expect(onlyCard().draft).toBe('a\nb\nc');
+  });
+
+  it('answers a confirm card Yes or No, once', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'c', kind: 'confirm', question: 'Sure?', options: [] });
+    useChatStore.getState().answerQuestionConfirm('c', true);
+    useChatStore.getState().answerQuestionConfirm('c', false);
+    expect(answers()).toEqual([{ id: 'c', confirmed: true }]);
+    expect(onlyCard()).toMatchObject({ status: 'answered', confirmed: true });
+  });
+
+  it('answers only a confirm card Yes or No', () => {
+    useChatStore.getState().addQuestionCard(SELECT_DIALOG);
+    useChatStore.getState().answerQuestionConfirm('req-1', true);
+    expect(answers()).toEqual([]);
+    expect(onlyCard().status).toBe('open');
+  });
+
+  it('takes an empty text from an editor and a plain input, never from a card drawn from options', () => {
+    const empty = (dialog: UiDialogMessage) => {
+      useChatStore.setState({ items: [], pendingDialogAnswers: [] });
+      useChatStore.getState().addQuestionCard(dialog);
+      useChatStore.getState().submitQuestionText(dialog.id, '');
+      return answers();
+    };
+    expect(empty({ type: 'uiDialog', id: 'e', kind: 'editor', question: 'Edit', options: [], prefill: '' })).toEqual([{ id: 'e', value: '' }]);
+    expect(empty({ type: 'uiDialog', id: 'p', kind: 'text', question: 'Why?', options: [], plainText: true })).toEqual([{ id: 'p', value: '' }]);
+    expect(empty({ type: 'uiDialog', id: 't', kind: 'text', question: 'How?', options: SELECT_DIALOG.options })).toEqual([]);
+  });
+
+  it('does not send a written answer the host would refuse', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'p', kind: 'text', question: 'Why?', options: [], plainText: true });
+    useChatStore.getState().submitQuestionText('p', 'x'.repeat(MAX_DIALOG_ANSWER_CHARS + 1));
+    expect(answers()).toEqual([]);
+    expect(onlyCard().status).toBe('open');
+
+    useChatStore.setState({ items: [], pendingDialogAnswers: [] });
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'e', kind: 'editor', question: 'Edit', options: [], prefill: '' });
+    useChatStore.getState().submitQuestionText('e', 'x'.repeat(MAX_DIALOG_ANSWER_CHARS + 1));
+    expect(answers()).toHaveLength(1);
+  });
+
+  it('records the answer that counts when another surface answered', () => {
+    useChatStore.getState().addQuestionCard(SELECT_DIALOG);
+    useChatStore.getState().withdrawQuestionCard('req-1', 'answeredElsewhere', { value: '2. Rewrite — Replace it.' });
+    expect(onlyCard()).toMatchObject({
+      status: 'withdrawn',
+      withdrawnReason: 'answeredElsewhere',
+      outcome: { value: '2. Rewrite — Replace it.' },
+    });
+    expect(answers()).toEqual([]);
+  });
+
+  it('turns an answer that came second into a record of the one that counts', () => {
+    useChatStore.getState().addQuestionCard(SELECT_DIALOG);
+    useChatStore.getState().answerQuestionCard('req-1', '1. Keep — Leave it.');
+    useChatStore.getState().withdrawQuestionCard('req-1', 'alreadyAnswered', { value: '2. Rewrite — Replace it.' });
+    const card = onlyCard();
+    expect(card).toMatchObject({ status: 'withdrawn', withdrawnReason: 'alreadyAnswered', outcome: { value: '2. Rewrite — Replace it.' } });
+    // The losing answer is not the record any more.
+    expect(card.answer).toBeUndefined();
+  });
+
+  it('turns a dismissal that came second into the record of the answer that counts', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'c', kind: 'confirm', question: 'Sure?', options: [] });
+    useChatStore.getState().dismissQuestionCard('c');
+    useChatStore.getState().withdrawQuestionCard('c', 'alreadyAnswered', { confirmed: true });
+    expect(onlyCard()).toMatchObject({ status: 'withdrawn', outcome: { confirmed: true } });
+  });
+
+  it('opens a confirm card again without its answer when the phone could not send it', () => {
+    useChatStore.getState().addQuestionCard({ type: 'uiDialog', id: 'c', kind: 'confirm', question: 'Sure?', options: [] });
+    useChatStore.getState().answerQuestionConfirm('c', false);
+    useChatStore.getState().reopenQuestionCard('c');
+    expect(onlyCard().status).toBe('open');
+    expect(onlyCard().confirmed).toBeUndefined();
+  });
+
   // ── Presentation ──────────────────────────────────────────────────────────
 
   it('setQuestionCardExpanded toggles the answered card record', () => {
@@ -1394,5 +1607,69 @@ describe('store.setSessionStatsSettled', () => {
     expect(items.some((i) => i.itemKind === 'summary')).toBe(false);
     const last = items.at(-1);
     expect(last?.itemKind).toBe('user');
+  });
+});
+
+describe('pairing cards', () => {
+  const CODE = {
+    type: 'pairingCode' as const,
+    id: 'pair-1',
+    rows: ['111', '101', '111'],
+    link: 'https://relay.example.com/pair#m=machine-1&s=abc',
+    expiresAt: 1_700_000_300_000,
+    status: 'waiting' as const,
+  };
+
+  it('adds a pairing card to the transcript', () => {
+    useChatStore.getState().addPairingCard(CODE);
+    const cards = items().filter((i) => i.itemKind === 'pairing');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ id: 'pair-1', status: 'waiting' });
+  });
+
+  it('replaces the card in place when the attempt moves on', () => {
+    useChatStore.getState().addPairingCard(CODE);
+    useChatStore.getState().addPairingCard({ ...CODE, status: 'approved', deviceName: 'iPhone' });
+    const cards = items().filter((i) => i.itemKind === 'pairing');
+    // One card, not two: the code must not be shown twice.
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ status: 'approved', deviceName: 'iPhone' });
+  });
+
+  it('does not alias the host’s arrays', () => {
+    useChatStore.getState().addPairingCard(CODE);
+    const card = items().find((i) => i.itemKind === 'pairing');
+    if (!card || card.itemKind !== 'pairing') throw new Error('no card');
+    expect(card.rows).not.toBe(CODE.rows);
+    expect(card.rows).toEqual(CODE.rows);
+  });
+
+  it('keeps a live code on screen across a new session', () => {
+    // The code is still valid and the user may be about to scan it: a new
+    // session must not take it away.
+    useChatStore.getState().addUserMessage('hello');
+    useChatStore.getState().addPairingCard(CODE);
+    useChatStore.getState().addPairingCard({ ...CODE, id: 'pair-2', status: 'requested' });
+    useChatStore.getState().addPairingCard({ ...CODE, id: 'pair-3', status: 'expired' });
+    useChatStore.getState().resetSession();
+    expect(items().map((i) => i.itemKind)).toEqual(['pairing', 'pairing']);
+    expect(items().map((i) => (i.itemKind === 'pairing' ? i.id : ''))).toEqual([
+      'pair-1',
+      'pair-2',
+    ]);
+  });
+
+  it('keeps a live code after the transcript of another session', () => {
+    useChatStore.getState().addPairingCard(CODE);
+    useChatStore.getState().addPairingCard({ ...CODE, id: 'pair-3', status: 'approved' });
+    useChatStore.getState().setMessages([
+      { role: 'user', content: [{ type: 'text', text: 'from the other session' }], timestamp: 1 },
+    ]);
+    const kinds = items().map((i) => i.itemKind);
+    // The restored conversation first, the live code after it; a finished
+    // card belonged to the conversation that was replaced.
+    expect(kinds[kinds.length - 1]).toBe('pairing');
+    expect(items().filter((i) => i.itemKind === 'pairing')).toHaveLength(1);
+    expect(kinds).toContain('user');
   });
 });

@@ -8,12 +8,13 @@
  * bare indices, or the sending extension silently cancels the questionnaire (see
  * the component header and docs/design/in-chat-question-cards.md).
  */
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { QuestionCard } from './QuestionCard';
+import { QuestionCard, formatTimeLeft, plainBlocks, withdrawnLabel } from './QuestionCard';
 import { useChatStore } from '../store';
 import type { QuestionCardItem } from '../store';
 import type { UiDialogMessage } from '../../../src/shared/messages';
+import { MAX_EDITOR_ANSWER_CHARS } from '../../../src/shared/limits';
 
 // `acquireVsCodeApi()` only exists inside a real webview, and the card reaches the
 // module transitively (via the shared markdown renderer's copy buttons and link
@@ -660,6 +661,16 @@ describe('QuestionCard — settled record', () => {
     expect(screen.getByText('Expired')).toBeInTheDocument();
   });
 
+  it('names the reason for a withdrawal answered on the phone', () => {
+    const { rerender } = renderCard(SELECT_DIALOG);
+    useChatStore.getState().withdrawQuestionCard('req-1', 'answeredElsewhere');
+    rerender();
+    expect(screen.getByText('This question was answered on your phone.')).toBeInTheDocument();
+    // Nothing was sent: the phone's answer already settled the request.
+    expect(answers()).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+  });
+
   it('does not offer to expand when there is nothing more to show', () => {
     // A single-option card has no "other options" to reveal.
     const { rerender } = renderCard({
@@ -700,5 +711,291 @@ describe('QuestionCard — queued questions', () => {
       { id: 'req-1', value: '1. Keep the stub — Leave it untouched and document the mismatch.' },
       { id: 'req-2', cancelled: true },
     ]);
+  });
+});
+
+describe('the note of a card answered elsewhere', () => {
+  it('names the other surface: a phone in VS Code; VS Code or another phone on a phone', () => {
+    expect(withdrawnLabel('answeredElsewhere', false)).toBe('This question was answered on your phone.');
+    expect(withdrawnLabel('answeredElsewhere', true)).toBe(
+      'This question was answered in VS Code or on another phone.',
+    );
+  });
+
+  it('says an answer that came second was not used, in each surface\'s words', () => {
+    expect(withdrawnLabel('alreadyAnswered', false)).toBe(
+      'This question had already been answered on your phone — your answer was not used.',
+    );
+    expect(withdrawnLabel('alreadyAnswered', true)).toBe(
+      'This question had already been answered in VS Code or on another phone — your answer was not used.',
+    );
+  });
+
+  it('says the same on both surfaces for every other reason', () => {
+    for (const reason of ['timeout', 'sessionReset', 'agentStopped'] as const) {
+      expect(withdrawnLabel(reason, true)).toBe(withdrawnLabel(reason, false));
+    }
+  });
+});
+
+describe('a card whose answer the phone could not send', () => {
+  it('is open again, says why, and can be answered again', () => {
+    const view = renderCard(MULTI_DIALOG);
+    fireEvent.click(screen.getByRole('checkbox', { name: /Router/ }));
+    view.rerender();
+    fireEvent.click(screen.getByRole('button', { name: /Submit/i }));
+    view.rerender();
+    expect(currentCard('req-2').status).toBe('answered');
+
+    // The phone's channel could not hand the answer to the computer.
+    useChatStore.getState().reopenQuestionCard('req-2');
+    view.rerender();
+
+    expect(currentCard('req-2').status).toBe('open');
+    expect(screen.getByRole('alert').textContent).toContain('Your answer was not sent');
+    // What was picked is still picked: one tap sends it again.
+    expect(currentCard('req-2').selected).toEqual([1]);
+    fireEvent.click(screen.getByRole('button', { name: /Submit/i }));
+    view.rerender();
+    expect(currentCard('req-2').status).toBe('answered');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(answers()).toHaveLength(2);
+  });
+
+  it('stays closed when the host took it back', () => {
+    renderCard(SELECT_DIALOG);
+    useChatStore.getState().withdrawQuestionCard('req-1', 'answeredElsewhere');
+
+    useChatStore.getState().reopenQuestionCard('req-1');
+
+    expect(currentCard('req-1').status).toBe('withdrawn');
+  });
+});
+
+// ── Stage 5 of Remote Control: every question on every surface ──────────────
+
+/** bash-restrictions' permission prompt, as the host draws it (exact text). */
+const PERMISSION_DIALOG: UiDialogMessage = {
+  type: 'uiDialog',
+  id: 'perm',
+  kind: 'select',
+  question: 'Bash restriction\n\n  rm -rf build/*_tmp && ls *.log',
+  options: [
+    { raw: 'Allow once', headline: 'Allow once' },
+    { raw: 'Deny', headline: 'Deny' },
+    { raw: 'Deny & suggest alternative', headline: 'Deny & suggest alternative' },
+  ],
+  plainText: true,
+};
+
+const CONFIRM_DIALOG: UiDialogMessage = {
+  type: 'uiDialog',
+  id: 'conf',
+  kind: 'confirm',
+  question: 'Clear session?\n\nAll messages will be lost.',
+  options: [],
+  plainText: true,
+};
+
+const EDITOR_DIALOG: UiDialogMessage = {
+  type: 'uiDialog',
+  id: 'ed',
+  kind: 'editor',
+  question: 'Edit the plan',
+  options: [],
+  plainText: true,
+  prefill: 'step 1\nstep 2',
+};
+
+const PLAIN_INPUT_DIALOG: UiDialogMessage = {
+  type: 'uiDialog',
+  id: 'plain',
+  kind: 'text',
+  question: 'Suggest an alternative approach',
+  options: [],
+  plainText: true,
+  placeholder: 'e.g. "read the file instead"',
+};
+
+describe('QuestionCard — a question that is exact text', () => {
+  it('shows the command as it is, not as markdown', () => {
+    const { container } = renderCard(PERMISSION_DIALOG);
+    const code = container.querySelector('.question-card__plain-code');
+    // `*_tmp && ls *` would be emphasis in markdown — here it is the command.
+    expect(code?.textContent).toBe('rm -rf build/*_tmp && ls *.log');
+    expect(container.querySelector('.question-card__question em')).toBeNull();
+    expect(screen.getByText('Bash restriction')).toBeInTheDocument();
+    expect(screen.queryByText(/Shortened by the extension/)).not.toBeInTheDocument();
+  });
+
+  it('says so when the extension that asked shortened the command', () => {
+    renderCard({ ...PERMISSION_DIALOG, question: `Bash restriction\n\n  ${'x'.repeat(500)}…` });
+    expect(screen.getByText(/Shortened by the extension that asked/)).toBeInTheDocument();
+  });
+
+  it('still answers with the option exactly as pi sent it', () => {
+    renderCard(PERMISSION_DIALOG);
+    fireEvent.click(screen.getByRole('button', { name: /Allow once/ }));
+    expect(answers()).toEqual([{ id: 'perm', value: 'Allow once' }]);
+  });
+
+  it('splits exact text into paragraphs and indented code', () => {
+    expect(plainBlocks('Title\n\n    a  b\n    c\n\nAfter * all')).toEqual([
+      { code: false, text: 'Title' },
+      // The shared indentation goes; the spacing inside the line stays.
+      { code: true, text: 'a  b\nc' },
+      { code: false, text: 'After * all' },
+    ]);
+    expect(plainBlocks('one\n  two')).toEqual([
+      { code: false, text: 'one' },
+      { code: true, text: 'two' },
+    ]);
+  });
+});
+
+describe('QuestionCard — Yes or No', () => {
+  it('answers Yes and No with confirmed, and offers nothing else', () => {
+    renderCard(CONFIRM_DIALOG);
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'No' }));
+    expect(answers()).toEqual([{ id: 'conf', confirmed: false }]);
+    // Answered once: a second click sends nothing.
+    useChatStore.getState().answerQuestionConfirm('conf', true);
+    expect(answers()).toHaveLength(1);
+  });
+
+  it('keeps Yes in the record', () => {
+    const { rerender } = renderCard(CONFIRM_DIALOG);
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+    rerender();
+    expect(screen.getByText('Answered')).toBeInTheDocument();
+    expect(screen.getByText('Yes')).toBeInTheDocument();
+  });
+});
+
+describe('QuestionCard — a text to edit', () => {
+  it('starts with the sender\'s text, and sends it edited', () => {
+    const { rerender } = renderCard(EDITOR_DIALOG);
+    const field = screen.getByRole('textbox', { name: 'The text to edit' }) as HTMLTextAreaElement;
+    expect(field.value).toBe('step 1\nstep 2');
+
+    fireEvent.change(field, { target: { value: 'step 1\nstep 2\nstep 3' } });
+    rerender();
+    // Enter is a new line in a text of many lines, never Submit.
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'The text to edit' }), { key: 'Enter' });
+    expect(answers()).toEqual([]);
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'The text to edit' }), { key: 'Enter', ctrlKey: true });
+    expect(answers()).toEqual([{ id: 'ed', value: 'step 1\nstep 2\nstep 3' }]);
+  });
+
+  it('sends an empty text, as VS Code\'s own editor would', () => {
+    const { rerender } = renderCard(EDITOR_DIALOG);
+    fireEvent.change(screen.getByRole('textbox', { name: 'The text to edit' }), { target: { value: '' } });
+    rerender();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(answers()).toEqual([{ id: 'ed', value: '' }]);
+  });
+
+  it('will not send a text longer than the host takes, and says why', () => {
+    renderCard({ ...EDITOR_DIALOG, prefill: 'x'.repeat(MAX_EDITOR_ANSWER_CHARS + 1) });
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/more than can be sent from here/);
+  });
+});
+
+describe('QuestionCard — a plain input', () => {
+  it('shows the sender\'s placeholder and takes an empty answer', () => {
+    renderCard(PLAIN_INPUT_DIALOG);
+    const field = screen.getByRole('textbox', { name: 'Your answer' });
+    expect(field).toHaveAttribute('placeholder', 'e.g. "read the file instead"');
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(answers()).toEqual([{ id: 'plain', value: '' }]);
+  });
+});
+
+describe('QuestionCard — the time left', () => {
+  it('counts down to pi\'s deadline, and says when it has passed', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+      renderCard({ ...PERMISSION_DIALOG, expiresAt: Date.now() + 300_000 });
+      expect(screen.getByText('5:00 left')).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(61_000); });
+      expect(screen.getByText('3:59 left')).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(240_000); });
+      expect(screen.getByText('Time is up')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows no time when pi waits for ever', () => {
+    const { container } = renderCard(PERMISSION_DIALOG);
+    expect(container.querySelector('.question-card__countdown')).toBeNull();
+  });
+
+  it('writes the time as minutes and seconds, hours from an hour up', () => {
+    expect(formatTimeLeft(300_000)).toBe('5:00');
+    expect(formatTimeLeft(59_001)).toBe('1:00');
+    expect(formatTimeLeft(3_725_000)).toBe('1:02:05');
+    expect(formatTimeLeft(-5)).toBe('0:00');
+  });
+});
+
+describe('QuestionCard — answered on another surface', () => {
+  it('shows the option that was chosen elsewhere', () => {
+    const { rerender, container } = renderCard(PERMISSION_DIALOG);
+    useChatStore.getState().withdrawQuestionCard('perm', 'answeredElsewhere', { value: 'Deny' });
+    rerender();
+    expect(screen.getByText('Answered')).toBeInTheDocument();
+    expect(container.querySelector('.question-card__option--chosen')).toHaveTextContent('Deny');
+    expect(screen.getByRole('status')).toHaveTextContent(withdrawnLabel('answeredElsewhere'));
+  });
+
+  it('says a question was dismissed elsewhere, not answered', () => {
+    const { rerender } = renderCard(CONFIRM_DIALOG);
+    useChatStore.getState().withdrawQuestionCard('conf', 'answeredElsewhere', { cancelled: true });
+    rerender();
+    expect(screen.getByText('Dismissed')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(withdrawnLabel('answeredElsewhere', __WINGMAN_REMOTE__, true));
+  });
+
+  it('shows the answer that counts on a card whose own answer came second', () => {
+    const { rerender, container } = renderCard(PERMISSION_DIALOG);
+    fireEvent.click(screen.getByRole('button', { name: /Allow once/ }));
+    useChatStore.getState().withdrawQuestionCard('perm', 'alreadyAnswered', { value: 'Deny' });
+    rerender();
+    expect(container.querySelector('.question-card__option--chosen')).toHaveTextContent('Deny');
+    expect(screen.getByRole('status')).toHaveTextContent(/your answer was not used/);
+  });
+
+  it('words a dismissal elsewhere in each surface\'s own words', () => {
+    expect(withdrawnLabel('answeredElsewhere', false, true)).toBe('This question was dismissed on your phone.');
+    expect(withdrawnLabel('alreadyAnswered', true, true)).toBe(
+      'This question had already been dismissed in VS Code or on another phone — your answer was not used.',
+    );
+  });
+});
+
+describe('QuestionCard — the record of an unnumbered option', () => {
+  it('numbers a chosen option by its place among all the options', () => {
+    const { rerender, container } = renderCard(PERMISSION_DIALOG);
+    useChatStore.getState().withdrawQuestionCard('perm', 'answeredElsewhere', { value: 'Deny' });
+    rerender();
+    // Deny is the second option, whatever rows the record shows.
+    expect(container.querySelector('.question-card__option--chosen')).toHaveTextContent('2. Deny');
+    fireEvent.click(screen.getByRole('button', { name: /Show all options/ }));
+    rerender();
+    const rest = [...container.querySelectorAll('.question-card__option--muted')].map((e) => e.textContent);
+    expect(rest).toEqual(['1. Allow once', '3. Deny & suggest alternative']);
+  });
+
+  it('says an empty text was sent rather than show an empty box', () => {
+    const { rerender, container } = renderCard(PLAIN_INPUT_DIALOG);
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    rerender();
+    expect(screen.getByText('An empty answer was sent.')).toBeInTheDocument();
+    expect(container.querySelector('.question-card__answer-text')).toBeNull();
   });
 });

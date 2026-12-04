@@ -27,6 +27,27 @@ export class EventEmitter<T> {
   }
 }
 
+/**
+ * Mirrors the real CancellationTokenSource: `cancel()` sets the token's flag
+ * and fires its event once; a token cancelled before a listener subscribes
+ * is still read as cancelled.
+ */
+export class CancellationTokenSource {
+  private readonly _emitter = new EventEmitter<void>();
+  public readonly token = {
+    isCancellationRequested: false,
+    onCancellationRequested: this._emitter.event,
+  };
+  cancel(): void {
+    if (this.token.isCancellationRequested) return;
+    this.token.isCancellationRequested = true;
+    this._emitter.fire();
+  }
+  dispose(): void {
+    this._emitter.dispose();
+  }
+}
+
 export const ProgressLocation = {
   Notification: 15,
   Window: 10,
@@ -37,6 +58,9 @@ export const ProgressLocation = {
 export const QuickPickItemKind = { Separator: -1, Default: 0 };
 
 export const window = {
+  // Whether this window has the focus. Tests flip it to stand in for a window
+  // the user is not looking at.
+  state: { focused: true },
   createOutputChannel: (_name: string) => ({
     appendLine: (_line: string) => {},
     dispose: () => {},

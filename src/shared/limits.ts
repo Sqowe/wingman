@@ -9,6 +9,27 @@
 export const MAX_PROMPT_BYTES = 32_768; // 32 KB
 
 /**
+ * Maximum characters in the answer to a question card — from the panel or
+ * from a phone.
+ *
+ * A single-choice answer echoes back an option pi itself sent, and a
+ * multiple-choice answer is a short list of indices, so anything larger than
+ * this is malformed or hostile. Generous enough for a long option string that
+ * carried a folded-in description.
+ */
+export const MAX_DIALOG_ANSWER_CHARS = 8_192;
+
+/**
+ * Maximum characters in the answer to an `editor` card.
+ *
+ * An editor's answer is the text it was given, edited — and that can be far
+ * longer than any other answer. It is the largest answer a surface may send;
+ * the other kinds are held to {@link MAX_DIALOG_ANSWER_CHARS} once the host
+ * knows which question the answer is for.
+ */
+export const MAX_EDITOR_ANSWER_CHARS = 262_144;
+
+/**
  * Maximum byte length accepted for a clipboard write from the webview.
  * Prevents memory / DoS issues from oversized payloads.
  * Enforced both webview-side (before sending) and host-side (in validation).

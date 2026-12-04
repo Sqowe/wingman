@@ -1,0 +1,276 @@
+/*
+ * The phone's frame around the chat: the bar, the list of windows, and the
+ * few places where a phone needs the chat to differ from the panel.
+ * Colours come from the theme (theme.css); the layout keeps clear of the
+ * notch and the home indicator.
+ */
+
+body {
+  background: var(--vscode-sideBar-background);
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+.phone {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  box-sizing: border-box;
+}
+
+.phone-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+  flex: none;
+}
+
+.phone-bar__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-bar__windows {
+  position: relative;
+  min-width: 40px;
+  min-height: 40px;
+  font-size: 18px;
+  background: transparent;
+  color: var(--vscode-foreground);
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: 8px;
+}
+
+.phone-bar__windows .phone-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+}
+
+.phone-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+}
+
+.phone-connection__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--vscode-descriptionForeground);
+}
+
+.phone-connection--ok .phone-connection__dot {
+  background: var(--vscode-testing-iconPassed);
+}
+
+.phone-connection--off .phone-connection__dot {
+  background: var(--vscode-errorForeground);
+}
+
+.phone-banner {
+  padding: 8px 12px;
+  background: var(--vscode-inputValidation-warningBackground);
+  border-bottom: 1px solid var(--vscode-inputValidation-warningBorder);
+  flex: none;
+}
+
+.phone-banner--error {
+  background: var(--vscode-inputValidation-errorBackground);
+  border-bottom-color: var(--vscode-inputValidation-errorBorder);
+}
+
+.phone-link {
+  font: inherit;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  text-decoration: underline;
+}
+
+.phone-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.phone-room {
+  flex: 1;
+  min-height: 0;
+}
+
+.phone-room[hidden] {
+  display: none;
+}
+
+.phone-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.phone-rooms {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.phone-rooms__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.phone-rooms__empty {
+  color: var(--vscode-descriptionForeground);
+}
+
+.phone-room-item {
+  width: 100%;
+  min-height: 56px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 8px;
+  padding: 10px 12px;
+  text-align: left;
+  font: inherit;
+  color: var(--vscode-foreground);
+  background: var(--vscode-editorWidget-background);
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: 10px;
+}
+
+.phone-room-item--open {
+  border-color: var(--vscode-focusBorder);
+}
+
+.phone-room-item:disabled {
+  opacity: 0.6;
+}
+
+.phone-room-item__name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-room-item__detail {
+  grid-row: 2;
+  font-size: 13px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.phone-room-item .phone-badge {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+}
+
+.phone-push {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: 8px;
+}
+
+.phone-push__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.phone-push__text {
+  margin: 0;
+  color: var(--vscode-descriptionForeground);
+}
+
+.phone-push__button {
+  font: inherit;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.phone-push__button--secondary {
+  background: transparent;
+  color: var(--vscode-foreground);
+  border-color: var(--vscode-widget-border);
+}
+
+.phone-push__button:disabled {
+  opacity: 0.6;
+}
+
+.phone-forget {
+  align-self: flex-start;
+  font: inherit;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: var(--vscode-errorForeground);
+  background: transparent;
+  border: 1px solid var(--vscode-widget-border);
+}
+
+.phone-missing {
+  padding: 16px;
+}
+
+/* The chat, on a phone. */
+
+/* 16px and up: iOS zooms into a smaller field when it is tapped. */
+.phone .composer__input {
+  font-size: 16px;
+}
+
+/* Buttons a finger can hit. */
+.phone .composer__send,
+.phone .composer__abort {
+  min-height: 40px;
+}
+
+/* The paperclip is always off on the phone, but a tap explains why. */
+.phone .composer__attach {
+  width: 40px;
+  height: 40px;
+}

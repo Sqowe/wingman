@@ -2801,3 +2801,25 @@ describe('AgentController.setExtraEnv()', () => {
     expect((controller as any)._extraEnv).toEqual({ WINGMAN_CURRENT_DATE_TEMPLATE: 'x' });
   });
 });
+
+// ─── pi exits while a question is open (remote-control.md §7.4) ──────────────
+
+describe('AgentController — pi exits while a question is open', () => {
+  it('takes every open question back when pi exits on its own', () => {
+    const { controller } = makeController(() => undefined);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ctrl = controller as any;
+    const stopped = vi.spyOn(ctrl._uiBridge, 'agentStopped');
+    ctrl._handleTransportClose(ctrl._transport, 'pi exited');
+    expect(stopped).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the questions alone when a transport that was already replaced closes', () => {
+    const { controller } = makeController(() => undefined);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ctrl = controller as any;
+    const stopped = vi.spyOn(ctrl._uiBridge, 'agentStopped');
+    ctrl._handleTransportClose(makeTransport(() => undefined), 'an old pi exited');
+    expect(stopped).not.toHaveBeenCalled();
+  });
+});

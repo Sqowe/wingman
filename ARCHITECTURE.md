@@ -7,12 +7,13 @@ extension that is a graphical front-end over the pi coding agent
 (`@earendil-works/pi-coding-agent`). It is the architectural source of truth: what the components
 are, how they connect, and which parts are stable vs. likely to change.
 
-> Status: **Phases 0–8 complete, Reload pi Agent feature complete** (2026-06-24 / 2026-07-01). The extension host, webview, pi locator, RPC
-> transport + event→webview bridge, core chat, tool cards, native diff, native commands, the
-> extension-UI protocol bridge, sessions (list / switch / resume, workspace-scoped), config / trust,
-> and the Reload pi Agent action are all built and tested; Phase 9 (packaging) is next. The phases follow
-> [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), the authoritative, detailed plan. This file is
-> kept in sync with the code **as-is** as each phase lands — it does not describe unbuilt structure.
+> Status: **Phases 0–8 and Remote Control stages 1–7 complete** (2026-12-03). The extension host,
+> webview, pi RPC transport, chat and tool cards, native diff and commands, extension-UI protocol,
+> sessions, config/trust, and Remote Control are built and tested. Remote Control's physical-phone
+> validation is still being completed. Phase 9 (packaging) follows
+> [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md); Remote Control's design and as-built record are
+> [docs/design/remote-control.md](docs/design/remote-control.md). This file describes the code as it
+> is, not unbuilt structure.
 
 This document does **not** define coding rules — see §8.
 
@@ -29,6 +30,9 @@ Three runtime pieces:
 - **Webview** (React) — renders chat, tool cards, and diffs; sends user input back to the host.
 - **pi RPC sidecar** — `pi --mode rpc`, a child process (`cwd` = workspace folder) that runs the
   actual agent and streams JSONL events.
+
+Optional Remote Control adds a phone browser and a user-hosted relay. The phone is another consumer
+of the host's messages over an end-to-end encrypted channel; it does not own a second pi process.
 
 ```
 ┌──────────────────── VS Code ────────────────────┐
@@ -52,8 +56,9 @@ Three runtime pieces:
 Target layout (see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) §3 for detail):
 
 - `/src` — extension host (Node): `extension.ts`, plus `agent/`, `webview/`, `shared/`, `commands/`,
-  `diff/`, `ui-protocol/`, `sessions/`, `trust/`, and `status-bar.ts`.
-- `/webview-ui` — React app (Vite): `components/`, `store/`, `main.tsx`.
+  `diff/`, `ui-protocol/`, `sessions/`, `trust/`, `remote/`, and `status-bar.ts`.
+- `/webview-ui` — React app (Vite): `components/`, `store/`, `main.tsx`, plus `src/remote/` for the
+  phone UI, `src/loader/` for the relay-served loader, and `sw/` for Web Push.
 - `/media` — activity-bar icon and static assets.
 - `/pi-extensions` — bundled pi extensions the host always loads via `-e` when spawning pi; one
   subfolder per extension (e.g. `pi-extensions/instruction-report/`), each with its own `README.md`.
@@ -84,6 +89,25 @@ request/response, an `onEvent` render stream, and an `onClose` signal for unexpe
 - **pi** (`@earendil-works/pi-coding-agent`, MIT) — the agent engine, run as an RPC sidecar.
 - **LLM providers** — reached by pi, not by the extension. Auth and model config live in
   `~/.pi/agent/` and are shared with the pi CLI.
+- **`wingman-relay`** — a separate, user-deployed repository that routes encrypted frames and serves
+  the phone's loader. Wingman opens outbound WebSockets to it; this repository contains no relay
+  deployment or backend service.
+- **Browser push services** — reached directly by the extension host when a paired phone subscribes;
+  the relay does not send Web Push notifications.
+
+### 4.5 Remote Control
+`RemoteManager` owns a window's Remote Control lifecycle and settings; `RemoteSession` and
+`RelayClient` own its relay connection. Pairing and per-device secrets are shared by the windows of a
+VS Code profile. `ViewHub` fans the host's allow-listed messages out to connected phones and handles
+catch-up; `DialogBroker` keeps every blocking question on every surface and accepts the first answer.
+The host also owns device revocation, encrypted UI delivery, and Web Push subscriptions and sending.
+
+The phone has two build artifacts: the UI in `dist/remote/`, shipped in the VSIX and delivered by the
+extension, and the small loader in `dist/remote-loader/`, copied into `wingman-relay`. The loader owns
+pairing, browser storage, connections, and the versioned `window.wingmanLoader` API; the delivered UI
+reuses the React chat through its remote channel. Remote Control is off by default and is an optional
+path around the existing host and webview, not a second agent runtime. Coding rules:
+[AI_EXTENSION_HOST.md](AI_EXTENSION_HOST.md) and [AI_WEBVIEW.md](AI_WEBVIEW.md).
 
 ## 5. Data Flow & Runtime Model
 
@@ -94,6 +118,9 @@ request/response, an `onEvent` render stream, and an `onClose` signal for unexpe
    service for a read-only native diff preview (pi has already written the file to disk).
 5. Blocking `extension_ui_request` events become native quick-picks / inputs; the reply goes back as
    `extension_ui_response`.
+6. With Remote Control running, the same host messages are filtered and encrypted for connected
+   phones. Phone prompts, stops, and dialog answers return through the same host validation path;
+   the first dialog answer on any surface produces the single pi response.
 
 Config is shared with the CLI by default (no dir overrides); sessions are written to pi's shared
 `sessions/`. One pi process per active workspace folder.
@@ -107,7 +134,8 @@ Config is shared with the CLI by default (no dir overrides); sessions are writte
 - Shared config roots: `~/.pi/agent/` (global) and `<workspace>/.pi/` (project, gated by pi's
   project-trust flow).
 - A single universal VSIX; no native binaries bundled (the sidecar keeps pi's native bits in pi's
-  own install). No Python, Docker, or backend services.
+  own install). This repository contains no Python, Docker deployment, or backend service; the
+  optional relay is deployed separately by the user from `wingman-relay`.
 
 ## 7. Stability Zones
 

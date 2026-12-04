@@ -8,6 +8,12 @@ import { useChatStore } from './store';
 const postMessage = vi.fn();
 vi.mock('./vscodeApi', () => ({
   vscode: { postMessage: (m: unknown) => postMessage(m) },
+  // The host's messages reach the app as they do in VS Code: on the window.
+  onHostMessage: (handler: (message: unknown) => void) => {
+    const listener = (event: MessageEvent): void => handler(event.data);
+    window.addEventListener('message', listener);
+    return () => window.removeEventListener('message', listener);
+  },
 }));
 
 const DIALOG: UiDialogMessage = {
@@ -237,5 +243,46 @@ describe('App — image attachments dropped by the host', () => {
     postFromHost({ type: 'promptAccepted', imagesSent: 1, imagesDropped: 0, dropReason: null });
 
     expect(screen.queryByRole('alert')).toBeFalsy();
+  });
+});
+
+describe('App — a prompt typed on the other surface', () => {
+  /** pi's record of a user message, as the host forwards it. */
+  function echo(text: string): HostMessage {
+    return {
+      type: 'agentEvent',
+      event: { type: 'message_start', message: { role: 'user', content: text, timestamp: 1 } },
+    };
+  }
+
+  function userTexts(): string[] {
+    return useChatStore
+      .getState()
+      .items.flatMap((item) => (item.itemKind === 'user' ? [item.text] : []));
+  }
+
+  // The host sends a surface pi's record of a prompt only when another
+  // surface typed it — its own it shows the moment it is sent (§15.14).
+  it('shows a prompt typed on the phone', () => {
+    render(<App />);
+
+    postFromHost(echo('typed on the phone'));
+    runFrames();
+
+    expect(userTexts()).toEqual(['typed on the phone']);
+  });
+});
+
+describe('App — a prompt the phone could not send', () => {
+  it('says it was not sent, rather than leaving it looking sent', async () => {
+    render(<App />);
+
+    postFromHost({ type: 'promptRejected', reason: 'not-sent' });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain(
+        'Not sent — the phone is not connected to the computer.',
+      );
+    });
   });
 });

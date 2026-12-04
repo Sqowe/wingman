@@ -2,7 +2,7 @@
   "name": "sqowe-wingman",
   "displayName": "Sqowe Wingman",
   "description": "A VS Code client for the pi coding agent",
-  "version": "0.4.7",
+  "version": "0.5.4",
   "publisher": "sqowe",
   "license": "MIT",
   "repository": {
@@ -40,6 +40,11 @@
     "onCommand:sqoweWingman.showStats",
     "onCommand:sqoweWingman.reloadAgent",
     "onCommand:sqoweWingman.renameSession",
+    "onCommand:sqoweWingman.remoteStart",
+    "onCommand:sqoweWingman.remoteStop",
+    "onCommand:sqoweWingman.remoteSetToken",
+    "onCommand:sqoweWingman.remotePair",
+    "onCommand:sqoweWingman.remoteDevices",
     "onView:sqoweWingman.chat",
     "onView:sqoweWingman.sessions"
   ],
@@ -167,6 +172,31 @@
         "title": "Reload pi Agent…",
         "icon": "$(refresh)",
         "enablement": "!sqoweWingman.agentBusy"
+      },
+      {
+        "command": "sqoweWingman.remoteStart",
+        "category": "Sqowe Wingman",
+        "title": "Start Remote Control"
+      },
+      {
+        "command": "sqoweWingman.remoteStop",
+        "category": "Sqowe Wingman",
+        "title": "Stop Remote Control"
+      },
+      {
+        "command": "sqoweWingman.remoteSetToken",
+        "category": "Sqowe Wingman",
+        "title": "Set Remote Relay Token…"
+      },
+      {
+        "command": "sqoweWingman.remotePair",
+        "category": "Sqowe Wingman",
+        "title": "Pair a Phone"
+      },
+      {
+        "command": "sqoweWingman.remoteDevices",
+        "category": "Sqowe Wingman",
+        "title": "Manage Remote Devices"
       }
     ],
     "keybindings": [
@@ -182,6 +212,26 @@
         {
           "command": "sqoweWingman.renameSession",
           "when": "false"
+        },
+        {
+          "command": "sqoweWingman.remoteStart",
+          "when": "config.sqoweWingman.remote.enabled"
+        },
+        {
+          "command": "sqoweWingman.remoteStop",
+          "when": "config.sqoweWingman.remote.enabled"
+        },
+        {
+          "command": "sqoweWingman.remoteSetToken",
+          "when": "config.sqoweWingman.remote.enabled"
+        },
+        {
+          "command": "sqoweWingman.remotePair",
+          "when": "config.sqoweWingman.remote.enabled"
+        },
+        {
+          "command": "sqoweWingman.remoteDevices",
+          "when": "config.sqoweWingman.remote.enabled"
         }
       ],
       "view/title": [
@@ -229,6 +279,31 @@
           "command": "sqoweWingman.reloadAgent",
           "when": "view == sqoweWingman.chat",
           "group": "3_agent@1"
+        },
+        {
+          "command": "sqoweWingman.remoteStart",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@1"
+        },
+        {
+          "command": "sqoweWingman.remoteStop",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@2"
+        },
+        {
+          "command": "sqoweWingman.remotePair",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@3"
+        },
+        {
+          "command": "sqoweWingman.remoteDevices",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@4"
+        },
+        {
+          "command": "sqoweWingman.remoteSetToken",
+          "when": "view == sqoweWingman.chat && config.sqoweWingman.remote.enabled",
+          "group": "4_remote@5"
         },
         {
           "command": "sqoweWingman.refreshSessions",
@@ -330,6 +405,38 @@
           "maximum": 1024,
           "markdownDescription": "Maximum size, in **MB**, of the buffer that holds a single line of `pi`'s RPC output while Wingman waits for its terminating newline. A whole turn is delivered as one `agent_end` line whose size grows with the conversation — at a 1M-token context that is several MB, and larger still with pasted images. If a single line exceeds this cap, the `pi` process is terminated to bound memory use, so raise this for very large sessions. Takes effect when the agent next starts — reload the agent to apply.",
           "scope": "window"
+        },
+        "sqoweWingman.remote.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Master switch for **Remote Control** — continuing the session that is open in VS Code from a phone or another browser. Off (the default) means no connection to any relay, no remote command in the Command Palette, and no status-bar item. Turning it off stops Remote Control in every open window at once; the paired devices are kept, so turning it back on restores them.",
+          "scope": "application"
+        },
+        "sqoweWingman.remote.relayUrl": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The address of **your own** relay — a small server that connects this window to a phone browser. There is no default relay and no shared one: every user runs their own, and Wingman only ever opens an outbound connection to it, so no port is opened on this computer. The address must be `https://`, because the relay's token travels with every connection; a plain `http://` address is accepted only for a relay running on this computer. The setup guide is in the `wingman-relay` repository.",
+          "scope": "application"
+        },
+        "sqoweWingman.remote.autoStart": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Start Remote Control in every window as soon as the extension activates. The master switch still has to be on.",
+          "scope": "application"
+        },
+        "sqoweWingman.remote.toolOutputLimit": {
+          "type": "number",
+          "default": 16384,
+          "minimum": 1024,
+          "maximum": 262144,
+          "markdownDescription": "How much of a tool's output a phone gets, in characters. The full text always stays in VS Code — the phone gets a truncated copy, marked as cut, because a phone on a mobile connection cannot carry a megabyte of terminal output. Takes effect for the phones that are connected.",
+          "scope": "application"
+        },
+        "sqoweWingman.remote.notifyOnFinish": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Send a push notification to the paired phones when the agent finishes a run, as well as when it needs an answer. A notification goes out only while this VS Code window is not focused and no phone has the page open; it says which window, never what the agent did. A phone turns notifications on from its own page.",
+          "scope": "application"
         }
       }
     }
@@ -354,13 +461,20 @@
   "devDependencies": {
     "@types/mocha": "^10.0.10",
     "@types/node": "^24",
+    "@types/qrcode": "^1.5.6",
     "@types/vscode": "1.82.0",
+    "@types/web-push": "3.6.4",
+    "@types/ws": "^8.18.2",
     "@vscode/test-cli": "^0.0.11",
     "@vscode/test-electron": "^3.0.0",
     "@vscode/vsce": "4.0.0",
     "esbuild": "^0.28.1",
+    "jsqr": "^1.4.0",
     "mocha": "^11.3.0",
+    "qrcode": "^1.5.4",
     "typescript": "5.5.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.11",
+    "web-push": "3.6.7",
+    "ws": "^8.23.0"
   }
 }

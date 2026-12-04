@@ -792,3 +792,27 @@ describe('Composer — preflight and live metadata', () => {
     expect(sends[1].images).toHaveLength(1);
   });
 });
+
+// The off state of the 📎 button. The phone shows the button in exactly this
+// state (its supportsImages is always false), but these tests run the VS Code
+// build (__WINGMAN_REMOTE__ is false here): they cover the shared off-state
+// behaviour, not the phone's own text, tap target or toolbar layout.
+describe('Composer — attach button when images cannot be attached', () => {
+  beforeEach(() => { posted.length = 0; });
+  afterEach(() => { document.body.innerHTML = ''; });
+
+  it('is dimmed but stays tappable, and a tap explains why', () => {
+    renderComposer({ supportsImages: false });
+    const button = screen.getByRole('button', { name: 'Attach image' });
+
+    // aria-disabled, not disabled: a disabled button gets no click and no
+    // tooltip, so the user would never learn why it is off.
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveClass('composer__attach--off');
+    expect(button).toHaveAttribute('title', "TestModel doesn't accept images.");
+
+    fireEvent.click(button);
+    expect(screen.getByRole('status').textContent).toContain("TestModel doesn't accept images.");
+  });
+});

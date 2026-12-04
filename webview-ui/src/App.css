@@ -1010,14 +1010,17 @@ body {
   border-color: var(--vscode-focusBorder);
 }
 
-/* Inset toolbar along the bottom edge of the shell. */
+/* Inset toolbar along the bottom edge of the shell. The working indicator
+   and Send/Stop sit at the right edge on their own, whatever is on the left. */
 .composer__toolbar {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 
-/* Attach button — borderless ghost icon (margin-right:auto pushes the rest right). */
+/* Attach button — borderless ghost icon (margin-right:auto keeps it at the
+   left edge, away from the rest). */
 .composer__attach {
   margin-right: auto;
   flex-shrink: 0;
@@ -1344,11 +1347,46 @@ code {
 .question-card__question > :first-child { margin-top: 0; }
 .question-card__question > :last-child { margin-bottom: 0; }
 
+/* The time left to answer — pi stops waiting when it runs out. */
+.question-card__countdown {
+  margin-left: auto;
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+  color: var(--vscode-descriptionForeground);
+}
+
+/* A question that is exact text (a permission prompt): no markdown, the
+   spacing kept, an indented command in a fixed-width font. */
+.question-card__plain > :first-child { margin-top: 0; }
+.question-card__plain > :last-child { margin-bottom: 0; }
+
+.question-card__plain-text {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.question-card__plain-code {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border-radius: 3px;
+  background: var(--vscode-textCodeBlock-background, var(--vscode-editor-background));
+  font-family: var(--vscode-editor-font-family);
+  font-weight: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .question-card__instructions,
 .question-card__note {
   margin: 0 0 8px;
   font-size: 0.9em;
   color: var(--vscode-descriptionForeground);
+}
+
+/* An answer the phone could not send: the card is open again. */
+.question-card__note--error {
+  color: var(--vscode-errorForeground);
 }
 
 /* ── Options ── */
@@ -1514,6 +1552,14 @@ button.question-card__option:focus-visible,
   outline-offset: 1px;
 }
 
+/* The text an editor card asks to edit: many lines, kept as they are. */
+.question-card__input--editor {
+  font-family: var(--vscode-editor-font-family);
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}
+
 /* The option list a free-text card repeats — reference, kept out of the way. */
 .question-card__reference {
   margin-top: 8px;
@@ -1595,4 +1641,74 @@ button.question-card__option:focus-visible,
 .question-card__dismiss:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 2px;
+}
+
+/* ── The pairing card ────────────────────────────────────────────────────
+   The QR code a phone scans to be paired. The matrix arrives from the host
+   as plain data and is drawn as an SVG — a `data:` image would mean a CSP
+   change, and injected HTML is not allowed in the webview at all.
+
+   The code itself is black on white whatever the theme: a QR code is read
+   by contrast, and a themed one would fail on a light phone screen. */
+
+.pairing-card {
+  margin: 6px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: 4px;
+  background: var(--vscode-editorWidget-background);
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+}
+
+/* A finished attempt is a record, not a prompt — recede it. */
+.pairing-card--approved,
+.pairing-card--refused,
+.pairing-card--expired {
+  border-color: var(--vscode-widget-border, var(--vscode-panel-border));
+  opacity: 0.9;
+}
+
+.pairing-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.pairing-card__chip {
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 0.85em;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+
+.pairing-card__status {
+  margin-left: auto;
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.pairing-card__qr {
+  display: block;
+  width: 220px;
+  height: 220px;
+  max-width: 100%;
+  margin: 0 auto 8px;
+  background: #ffffff;
+  border-radius: 3px;
+}
+
+.pairing-card__note {
+  margin: 4px 0;
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.pairing-card__link {
+  margin: 4px 0;
+  font-size: 0.8em;
+  word-break: break-all;
+  color: var(--vscode-descriptionForeground);
+  user-select: all;
 }
