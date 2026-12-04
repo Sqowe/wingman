@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-04
+
 ### Fixed
 
 - **The phone's composer is laid out the same way as the one in VS Code.** On the phone, Send,
@@ -1033,7 +1035,8 @@ diff editor.
   the `sqoweWingman.piExecutablePath` setting or automatic detection from `PATH`
   and common install locations.
 
-[Unreleased]: https://github.com/sqowe/wingman/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/sqowe/wingman/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/sqowe/wingman/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/sqowe/wingman/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/sqowe/wingman/compare/v0.5.1...v0.5.2
 [0.4.6]: https://github.com/sqowe/wingman/compare/v0.4.5...v0.4.6
