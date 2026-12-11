@@ -17,8 +17,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
  *
  * It emits **one JavaScript file and one CSS file** — `dist/remote/main.js`
  * and `main.css` — which the extension packs into one container, hashes and
- * sends to the phone (`src/remote/ui-bundle.ts`, §8.1). The loader runs them
- * from `blob:` URLs, so the script is a classic one (IIFE) with nothing to
+ * sends to the phone (the UI bundle of `@sqowe/remote-protocol/host`, §8.1). The loader runs
+ * them from `blob:` URLs, so the script is a classic one (IIFE) with nothing to
  * load after it, and the stylesheet has its fonts and images inlined.
  */
 export default defineConfig({

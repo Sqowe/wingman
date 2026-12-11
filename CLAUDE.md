@@ -14,7 +14,7 @@ event stream natively in a webview, and wires pi's `edit` tool into VS Code's di
 > see its milestone table for per-phase as-built notes.
 >
 > Build & test: `npm run build` (esbuild host + Vite webview and the phone's UI),
-> `npm test` (host vitest + webview vitest), `npm run typecheck`. Currently 1334 host + 495
+> `npm test` (host vitest + webview vitest), `npm run typecheck`. Currently 1334 host + 497
 > webview unit tests.
 >
 > **Remote Control** — continuing the session that is open in VS Code from a phone or another
