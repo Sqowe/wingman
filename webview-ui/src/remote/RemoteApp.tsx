@@ -21,7 +21,11 @@
  * runs one computer's UI at a time. While this one's runs, the list offers
  * the others — with the questions waiting on them, which their hosts tell
  * the loader — and the loader's own list of computers, where another one is
- * opened (docs/design/remote-kit-adoption.md §4).
+ * opened or paired (docs/design/remote-kit-adoption.md §4). It offers that
+ * list even when this is the only computer: the loader opens a single
+ * pairing straight into its UI and shows no controls of its own over it, so
+ * from here is the only way to its "Pair another computer" — on an iPhone a
+ * pairing link opened in Safari does not reach the Home Screen app.
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -86,7 +90,8 @@ function PhoneFrame({
   const waitingElsewhere = elsewhere + away;
   const showList = open === undefined || listOpen;
   const roomGone = open !== undefined && connection.kind === 'online' && openInfo === undefined;
-  const openMachine = loader.openMachine?.bind(loader);
+  // The way to the loader's list of computers — a loader of version 2 has one.
+  const openMachine = loader.apiVersion >= 2 ? loader.openMachine?.bind(loader) : undefined;
 
   return (
     <div className="phone">
@@ -143,7 +148,7 @@ function PhoneFrame({
               else loader.openRoom(room);
             }}
             push={push}
-            {...(others.length > 0 && openMachine
+            {...(openMachine
               ? { otherComputers: { machines: others, onOpen: () => openMachine(undefined) } }
               : {})}
             onForget={() => {
@@ -253,7 +258,10 @@ export function RoomList({
   open: string | undefined;
   questions: ReadonlyMap<string, number>;
   push?: { view: PushView; controller: PushController };
-  /** The other paired computers, and the way to the loader's list of them. */
+  /**
+   * The other paired computers — none when this is the only one — and the way
+   * to the loader's list of computers.
+   */
   otherComputers?: { machines: readonly LoaderMachine[]; onOpen: () => void };
   onOpen: (room: string) => void;
   onForget: () => void;
@@ -312,8 +320,9 @@ export function RoomList({
 }
 
 /**
- * The way to the other computers: the loader's list of them, where each
- * one's state and waiting questions are shown and another is opened.
+ * The way to the loader's list of computers, where each one's state and
+ * waiting questions are shown, another is opened — and another is paired.
+ * With no other computer, that last is what it offers.
  */
 function OtherComputers({
   machines,
@@ -326,9 +335,15 @@ function OtherComputers({
   const only = machines.length === 1 ? machines[0] : undefined;
   return (
     <button type="button" className="phone-room-item" onClick={onOpen}>
-      <span className="phone-room-item__name">Other computers</span>
+      <span className="phone-room-item__name">
+        {machines.length === 0 ? 'Pair another computer' : 'Other computers'}
+      </span>
       <span className="phone-room-item__detail">
-        {only ? computerLabel(only) : `${machines.length} paired`}
+        {machines.length === 0
+          ? 'Opens the list of your computers'
+          : only
+            ? computerLabel(only)
+            : `${machines.length} paired`}
       </span>
       {waiting > 0 && (
         <span className="phone-badge" aria-label={`${waiting} questions on other computers`}>

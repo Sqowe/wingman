@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pairing a second computer from the Home Screen app.** A phone paired with one computer opens
+  straight into it, so it could not reach the list of computers and its **Pair another computer**
+  button; on an iPhone or iPad, a pairing link opened in Safari does not reach the Home Screen app
+  either. The phone's **Windows** list now shows **Pair another computer** when only one computer
+  is paired, and opens the list of computers.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added — Remote Control with several computers

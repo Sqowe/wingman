@@ -69,9 +69,12 @@ what moved into the Sqowe remote kit, [docs/design/remote-kit-adoption.md](docs/
   every paired computer has its own key, so a shared one lets one computer's subscription replace
   another's. Loader 1 has one computer and keeps the page's registration.
 - **Several computers, one UI at a time.** The loader shows no controls of its own over an app's
-  UI. With loader 2 and more than one pairing, the windows list offers the other computers
-  (`machines()`, `onMachines()`, with the questions waiting on them) and reaches the loader's list
-  of computers through `openMachine(undefined)`.
+  UI, and opens a single pairing straight into it. With loader 2, the windows list always reaches
+  the loader's list of computers through `openMachine(undefined)`: as "Other computers" when there
+  are others (`machines()`, `onMachines()`, with the questions waiting on them), and as "Pair
+  another computer" when this is the only one. Do not hide the entry when there is one pairing:
+  it is then the only way to the loader's "Pair another computer", and on iPhone and iPad a
+  pairing link opened in Safari does not reach the Home Screen app, whose storage is its own.
 - **The phone does not use window messages.** Host messages arrive through the loader's callbacks,
   not `window.postMessage`. Copy and link opening are local phone actions; prompts are text only,
   and messages that act on the computer are never sent.

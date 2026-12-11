@@ -30,6 +30,8 @@ function fakeLoader(options: {
   connection?: DeviceClientState;
   /** The computers a loader of version 2 is paired with; without them, a loader of version 1. */
   machines?: LoaderMachine[];
+  /** A loader of version 2 without the way to its list of computers. */
+  withoutOpenMachine?: boolean;
 }) {
   let rooms = options.rooms;
   let machines = options.machines;
@@ -80,7 +82,7 @@ function fakeLoader(options: {
             machineListeners.add(listener);
             return () => machineListeners.delete(listener);
           },
-          openMachine: vi.fn(),
+          ...(options.withoutOpenMachine ? {} : { openMachine: vi.fn() }),
         }
       : {}),
   };
@@ -304,14 +306,44 @@ describe('the other computers — a loader of version 2', () => {
     expect(screen.queryByLabelText(/on other computers/)).toBeNull();
   });
 
-  it('offers nothing when this is the only computer', async () => {
-    await renderPhone({ rooms: [ready('r1', 'one')], machines: [THIS] });
+  it('offers to pair another computer when this is the only one, through the list of computers', async () => {
+    // The loader opens a single pairing straight into its window.
+    const loader = await renderPhone({ open: 'r1', rooms: [ready('r1', 'one')], machines: [THIS] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Windows' }));
+    expect(screen.queryByText('Other computers')).toBeNull();
+    const item = screen.getByText('Pair another computer').closest('button') as HTMLButtonElement;
+    expect(item.textContent).toContain('Opens the list of your computers');
+    fireEvent.click(item);
+    expect(loader.api.openMachine).toHaveBeenCalledWith(undefined);
+  });
+
+  it('follows the computers: "Other computers" once there is another, pairing again when it is gone', async () => {
+    const loader = await renderPhone({ rooms: [ready('r1', 'one')], machines: [THIS] });
+
+    act(() => loader.setMachines([THIS, machine('m-pilot', { appName: 'Sqowe Pilot' })]));
+    expect(screen.getByText('Other computers')).toBeTruthy();
+    expect(screen.queryByText('Pair another computer')).toBeNull();
+
+    act(() => loader.setMachines([THIS]));
+    expect(screen.getByText('Pair another computer')).toBeTruthy();
     expect(screen.queryByText('Other computers')).toBeNull();
   });
 
   it('offers nothing to a loader of version 1', async () => {
     await renderPhone({ rooms: [ready('r1', 'one')] });
     expect(screen.queryByText('Other computers')).toBeNull();
+    expect(screen.queryByText('Pair another computer')).toBeNull();
+  });
+
+  it('offers nothing when the loader has no way to its list of computers', async () => {
+    await renderPhone({
+      rooms: [ready('r1', 'one')],
+      machines: [THIS, machine('m-pilot')],
+      withoutOpenMachine: true,
+    });
+    expect(screen.queryByText('Other computers')).toBeNull();
+    expect(screen.queryByText('Pair another computer')).toBeNull();
   });
 });
 

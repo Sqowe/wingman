@@ -98,6 +98,11 @@ The same phone can be paired with Wingman on several computers that use the same
 **Pair a Phone** on each computer and pair the same phone — on an iPhone or iPad, from inside the
 same Home Screen app. Pairing another computer keeps the ones already paired.
 
+A phone paired with one computer opens straight into it. To pair the next one, open the
+**Windows** list (**☰**), tap **Pair another computer** to go to the list of your computers, and
+tap **Pair another computer** there. Once more than one is paired, the same entry is called
+**Other computers**.
+
 The phone tells them apart by name: each pairing carries the app's name and the computer's
 network name, for example **Sqowe Wingman — MacBook**. With more than one computer paired, the
 page opens on a list of them, with each computer's connection and the number of questions waiting
@@ -118,7 +123,8 @@ assistant output and tool cards, and follows the phone's light/dark setting.
   badge shows questions waiting in another window, or on another computer.
 - With more than one computer paired, the window list also shows **Other computers** — the other
   computer's name, or how many there are, with a badge for the questions waiting on them. Tap it
-  to go to the list of computers and open another one.
+  to go to the list of computers and open another one. With one computer paired, the same entry
+  is **Pair another computer**.
 - Copy text or open an agent's web link locally on the phone.
 
 A prompt written on either surface appears on the other. If the phone is disconnected when you
