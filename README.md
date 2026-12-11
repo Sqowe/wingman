@@ -223,7 +223,7 @@ Wingman isn't on the Marketplace yet, so install it from this repo. You need **N
 
 ```sh
 git clone https://github.com/sqowe/wingman.git
-cd sqowe-wingman
+cd wingman
 npm run install:all   # install host + webview dependencies
 npm run build         # bundle host (esbuild) + webview (Vite) into dist/
 ```
