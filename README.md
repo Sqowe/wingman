@@ -300,9 +300,12 @@ Push notifications tell you when the agent needs an answer or finishes. The agen
 the computer; the phone is a second window onto it.
 
 It is **off by default**, and every user deploys their own relay. There is no default or shared
-one: the relay serves the phone's loader and has to be trusted. The relay is the separate
+one: the relay serves the phone's page and has to be trusted. The relay is the separate
 **`wingman-relay`** project; its `docs/self-hosting.md` guide covers Cloudflare Workers and
-Node/Docker. It routes end-to-end-encrypted frames and never sends push notifications itself.
+Node/Docker. It routes end-to-end-encrypted frames and never sends push notifications itself. The
+page it serves is called **Sqowe Remote**: one relay serves every computer you pair, and other
+Sqowe apps too, and a phone paired with more than one opens on a list of them. The chat itself
+comes from the extension, through the encrypted connection.
 
 Set it up in this order:
 
@@ -342,15 +345,18 @@ npm run test:integration # integration tests in a real VS Code host (@vscode/tes
 Iterate with `npm run watch:host` and `npm run watch:webview` in separate terminals, then launch
 the **Run Extension** debug target.
 
-The repo builds the host and three web targets:
+The repo builds the host and two web targets:
 
 - `src/` — the extension host (Node / TypeScript), bundled with **esbuild** into
   `dist/extension.js`.
 - `webview-ui/` — the VS Code React + Vite + Zustand webview, built into `dist/webview/`.
 - `webview-ui/src/remote/` — the phone UI, built as one JS and one CSS file into `dist/remote/`
   and shipped in the VSIX for encrypted delivery by the extension.
-- `webview-ui/src/loader/` and `webview-ui/sw/` — the small relay-served loader and service worker,
-  built into `dist/remote-loader/` and copied into `wingman-relay` with its `copy:loader` script.
+
+Remote Control's protocol and its app-neutral host side come from the package
+`@sqowe/remote-protocol`, built in the `wingman-relay` repository, which also builds the phone's
+page. Until the package is published to npm, it is taken from a checkout of `wingman-relay` next to
+this one: run `npm run build:packages` there before installing here.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and the `AI_*.md` files for the coding contracts.
 

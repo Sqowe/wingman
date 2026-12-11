@@ -116,21 +116,32 @@ sits; this file is the coding contract. RPC protocol rules live in [AI_PI_RPC.md
 The host's side of **Remote Control** — continuing the session that is open in VS Code from a phone
 or another browser, through a relay the user runs themselves. The design is
 [docs/design/remote-control.md](docs/design/remote-control.md); the wire contract with the relay
-is described in full in the **relay repository's** `docs/protocol.md`, and `src/shared/remote-envelope.ts`
-is a copy of it, kept in step by hand (the two repositories cannot import each other).
+is described in full in the **relay repository's** `docs/protocol.md`. The app-neutral code — the
+protocol, the envelope, the host's side and the mock relay — is the **Sqowe remote kit**, the
+package `@sqowe/remote-protocol` built in that repository
+([docs/design/remote-kit-adoption.md](docs/design/remote-kit-adoption.md)); its coding rules are
+the relay repository's `AI_REMOTE_PROTOCOL.md`.
 
-- **The modules.** `relay-client.ts` speaks the outer envelope over one socket and reports what
-  happened; `remote-session.ts` owns the room, the backoff and the policy — which failures are
-  retried and which are not; `remote-manager.ts` owns the window's session, the token and the
-  status-bar item; `machine-id.ts` owns the id every window of a profile shares;
-  `settings.ts` owns the reading and the normalisation of the `sqoweWingman.remote.*` settings;
-  `pairing.ts`, `device-store.ts` and `store-lock.ts` own pairing and the device list shared by all
-  windows; `view-hub.ts` owns the **phones'** side — the fan-out, the allow-lists, the batching and
-  the catch-up; `device-session.ts` owns the crypto of one phone's session; `catchup-buffer.ts` owns
-  the events of the turn that is running; `ui-bundle.ts` owns the phone page's UI. `push-store.ts`,
-  `push-policy.ts`, `push-sender.ts` and `push-notifier.ts` own subscriptions, the decision to send,
-  bounded delivery and host wiring. A module does one thing, and *policy* lives above *transport*.
-  Dialog questions themselves belong to `src/ui-protocol/dialog-broker.ts`, not to a relay module.
+- **The modules.** From the kit's `@sqowe/remote-protocol/host`: the relay connection
+  (`RelayClient`, `RemoteSession` — the room, the backoff, which failures are retried), the machine
+  id, pairing and its QR code (`PairingManager`), the device list shared by all windows
+  (`DeviceStore` under its store lock), one phone's encrypted session (`DeviceSession`), the phone
+  page's UI bundle, and push (subscriptions, the decision to send, bounded delivery). Here, in
+  `src/remote/`: `remote-manager.ts` owns the window's session, the token and the status-bar item,
+  and wires the kit's parts together; `settings.ts` and `settings-host.ts` own the reading and the
+  normalisation of the `sqoweWingman.remote.*` settings; `kit-options.ts` holds what Wingman hands
+  the kit; `view-hub.ts` owns the **phones'** side — the fan-out, the allow-lists, the batching, the
+  catch-up and the number of questions waiting; `catchup-buffer.ts` owns the events of the turn
+  that is running. A module does one thing, and *policy* lives above *transport*. Dialog questions
+  themselves belong to `src/ui-protocol/dialog-broker.ts`, not to a relay module.
+- **Change the kit in the kit.** A change to an app-neutral module is made in `../wingman-relay`
+  and reaches Wingman through the package — never by copying the module back. Wingman's own part
+  goes in through the kit's options (`kit-options.ts`): its name, the words of its notifications,
+  which of its messages are question cards, the names a pairing carries, the number of questions
+  waiting. A new Wingman word or message type is an option, not a literal in the kit. Until the
+  package is on npm it is a `file:` dependency installed as a copy: after a kit change, build it
+  there (`npm run build:packages`), then `rm -rf node_modules/@sqowe/remote-protocol && npm install`
+  here — a plain `npm install` keeps the old copy while the version is unchanged.
 - **The allow-list is shared, and it is the whole of the phone's narrowness.** What a phone may
   see and what it may say live in `src/shared/remote-allow-list.ts` — in `src/shared/`, so that
   the host and the phone use the same one. Everything that is not on the list is dropped and
@@ -145,22 +156,27 @@ is a copy of it, kept in step by hand (the two repositories cannot import each o
   `.vscode/settings.json` can never redirect the relay or switch the feature on.
 - **Secrets stay in `SecretStorage`.** The relay token, device keys, push subscriptions and VAPID
   keys are never written to settings or logged, and the token is never put into a URL. Nothing in
-  `src/remote/` logs a ciphertext. Device-list writes use the store lock; revocation and
+  `src/remote/` logs a ciphertext. `SecretStorage` is the kit's secrets store (it satisfies
+  `DeviceSecrets` as it is); device-list writes go through the kit's store lock, and revocation and
   subscription deletion must reach every window.
-- **The room id is kept across reconnects** (§5.4): a network change or a sleep must not look like
-  a new window to the relay, and to the phone. A new room id is created only when Remote Control
-  starts in a window.
-- **Every connection sends `open` and then `devices`.** The relay admits phones only while a window
-  that has announced the device list *on its current connection* is connected.
-- **Keep-alive uses protocol pings, never application messages** — an application message is a
-  request on the Cloudflare free plan, and a ping is not.
+- **The relay connection's rules are the kit's, and Wingman relies on them:** the room id is kept
+  across reconnects (§5.4) and is new only when Remote Control starts in a window; every connection
+  sends `open` and then `devices`, because the relay admits phones only while a window that has
+  announced the device list *on its current connection* is connected; keep-alive uses protocol
+  pings, never application messages. A change to any of them is a kit change.
 - **Push is narrow and confirmed.** Notifications contain only the room name and whether the agent
   needs an answer or finished; send only while the VS Code window is unfocused and no phone is
   visible. The computer's stored subscription is the record of "on": the phone shows off only after
   the host confirms deletion. Never put question, command, transcript or token text in a push.
-- **The mock relay enforces exactly the real relay's rules** — neither weaker nor stricter. A
-  change to `src/remote/mock-relay.ts` that makes it laxer is a change to the contract, and the
-  relay repository has to be changed in the same round.
+- **The mock relay enforces exactly the real relay's rules** — neither weaker nor stricter. It is
+  the kit's (`@sqowe/remote-protocol/testing`), and the relay's behaviour suite runs against it as
+  against both relay targets. A Wingman test that needs it laxer is a test to fix, not a mock to
+  change.
+- **Loader versions.** A phone reports its loader's version in its greeting. The kit sends a loader
+  only what it reads — `waiting` goes to loader 2 and later — and the pairing names and the
+  `#machine=…&room=…` push links are safe for loader 1, which ignores what it does not know. So
+  Wingman adds no version checks of its own for them; a feature that needs a newer loader says
+  "update your relay" instead of failing.
 
 ## Security & robustness
 

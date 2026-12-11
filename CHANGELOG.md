@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Remote Control with several computers
+
+With a relay that serves loader 2 (the phone's page, now called **Sqowe Remote**), one phone can
+be paired with Wingman on more than one computer, and with other Sqowe apps, on the same relay:
+
+- **The pairing names the app and the computer.** The phone is told "Sqowe Wingman" and the
+  computer's name (its network name without the domain), so its list reads, for example,
+  "Sqowe Wingman — MacBook".
+- **Other computers.** In the phone's **Windows** list, **Other computers** shows the other
+  paired computers with the questions waiting on them, and opens the list of computers. The ☰
+  badge counts those questions too.
+- **Notifications open the right computer.** A notification's link names the computer as well as
+  the window. Each computer keeps its own notification subscription on the phone, so turning
+  notifications on for one no longer turns them off for another. A phone that already had
+  notifications on is moved over by itself the next time the page opens.
+
+A phone paired today keeps its pairing, and an older relay keeps working as before.
+
+### Changed — Remote Control moves onto the Sqowe remote kit
+
+- **The phone's page is built by the relay.** The extension no longer builds the loader; update
+  your `wingman-relay` to get loader 2. A Home Screen app keeps the name it was installed with
+  until it is added again.
+- Remote Control's protocol and its app-neutral host side now come from the package
+  `@sqowe/remote-protocol`, built in the `wingman-relay` repository and shared with other Sqowe
+  apps. Nothing else changes for the user.
+
 ## [0.5.5] - 2026-12-04
 
 ### Changed

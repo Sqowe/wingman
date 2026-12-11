@@ -44,27 +44,41 @@ rest of the webview does.
 
 ## Remote Control phone builds
 
-The phone UI and its loader are separate Vite builds. Their design and as-built decisions live in
-[docs/design/remote-control.md](docs/design/remote-control.md).
+The phone UI is a separate Vite build; the loader it runs in is the relay's. Their design and
+as-built decisions live in [docs/design/remote-control.md](docs/design/remote-control.md) and, for
+what moved into the Sqowe remote kit, [docs/design/remote-kit-adoption.md](docs/design/remote-kit-adoption.md).
 
 - **The UI is delivered by the extension.** `vite.config.remote.ts` builds exactly `main.js` and
   `main.css` into `dist/remote/`; both ship in the VSIX. The build-time channel alias replaces
   `vscodeApi.ts` with `src/remote/remoteApi.ts`, and `__WINGMAN_REMOTE__` removes controls that only
   VS Code can perform. Do not add a runtime remote branch to the VS Code bundle.
-- **The loader belongs to the relay.** `src/loader/` and `sw/` build into `dist/remote-loader/`;
-  the relay's `npm run copy:loader` copies them. The loader owns pairing, non-extractable device keys
-  in IndexedDB, sockets, UI caching and hash verification, and the service worker. It is not shipped
-  as the phone's chat UI and is not part of the VSIX.
-- **The loader is a versioned pipe.** `src/remote/loader-api.ts` is the `window.wingmanLoader`
-  contract; its API version only grows. Unknown inner messages pass through to the delivered UI so a
-  new extension feature does not require a loader update. The host and `remoteApi.ts` both apply the
-  shared allow-list.
+- **The loader belongs to the relay.** It is built and served by the `wingman-relay` repository
+  (the kit's loader package; loader 2 is called **Sqowe Remote**), under that repository's
+  `AI_LOADER.md`. It owns pairing (one per computer), non-extractable device keys in IndexedDB, a
+  connection to every paired computer, UI caching and hash verification, and a service worker
+  registration per computer. Nothing of it is built here or shipped in the VSIX.
+- **The loader is a versioned pipe.** `loader-api` of `@sqowe/remote-protocol` is the
+  `window.wingmanLoader` contract; its API version only grows, and the UI checks `apiVersion`
+  before it uses what a later version added — an old loader must keep running a new UI. Unknown
+  inner messages pass through to the delivered UI so a new extension feature does not require a
+  loader update. The host and `remoteApi.ts` both apply the shared allow-list.
+- **Push goes through this computer's own registration.** With loader API 2 or later, `push.ts`
+  subscribes only through `pushRegistration()`, and waits — at start, never inside the tap — for
+  its worker to be active: `subscribe()` refuses a registration without one. Never fall back to the
+  page's shared registration or `window.pushManager`: a registration holds one subscription, and
+  every paired computer has its own key, so a shared one lets one computer's subscription replace
+  another's. Loader 1 has one computer and keeps the page's registration.
+- **Several computers, one UI at a time.** The loader shows no controls of its own over an app's
+  UI. With loader 2 and more than one pairing, the windows list offers the other computers
+  (`machines()`, `onMachines()`, with the questions waiting on them) and reaches the loader's list
+  of computers through `openMachine(undefined)`.
 - **The phone does not use window messages.** Host messages arrive through the loader's callbacks,
   not `window.postMessage`. Copy and link opening are local phone actions; prompts are text only,
   and messages that act on the computer are never sent.
-- **The loader CSP stays restrictive.** Scripts and styles come only from the relay or verified
-  `blob:` URLs; there is no inline or third-party code. The loader refuses framing, and the relay
-  sends `frame-ancestors 'none'` as a header. Do not solve a phone asset problem by weakening CSP.
+- **The UI runs under the loader's CSP.** Scripts and styles come only from the relay or verified
+  `blob:` URLs; there is no inline or third-party code, and fonts are inlined into the one CSS file.
+  The loader refuses framing, and the relay sends `frame-ancestors 'none'` as a header. Do not
+  solve a phone asset problem by asking the relay to weaken its CSP.
 - **The phone theme is its own.** `src/remote/theme.css` defines the shared `--vscode-*` variables
   for light and dark and follows `prefers-color-scheme`; the oldest supported target is iOS 16.4.
 

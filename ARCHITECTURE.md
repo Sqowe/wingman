@@ -12,8 +12,10 @@ are, how they connect, and which parts are stable vs. likely to change.
 > sessions, config/trust, and Remote Control are built and tested. Remote Control's physical-phone
 > validation is still being completed. Phase 9 (packaging) follows
 > [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md); Remote Control's design and as-built record are
-> [docs/design/remote-control.md](docs/design/remote-control.md). This file describes the code as it
-> is, not unbuilt structure.
+> [docs/design/remote-control.md](docs/design/remote-control.md). Its app-neutral parts moved into
+> the Sqowe remote kit on 2026-12-11
+> ([docs/design/remote-kit-adoption.md](docs/design/remote-kit-adoption.md)). This file describes
+> the code as it is, not unbuilt structure.
 
 This document does **not** define coding rules — see §8.
 
@@ -58,7 +60,7 @@ Target layout (see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) §3 for deta
 - `/src` — extension host (Node): `extension.ts`, plus `agent/`, `webview/`, `shared/`, `commands/`,
   `diff/`, `ui-protocol/`, `sessions/`, `trust/`, `remote/`, and `status-bar.ts`.
 - `/webview-ui` — React app (Vite): `components/`, `store/`, `main.tsx`, plus `src/remote/` for the
-  phone UI, `src/loader/` for the relay-served loader, and `sw/` for Web Push.
+  phone UI. The phone's loader and its service worker are not here: the relay builds them.
 - `/media` — activity-bar icon and static assets.
 - `/pi-extensions` — bundled pi extensions the host always loads via `-e` when spawning pi; one
   subfolder per extension (e.g. `pi-extensions/instruction-report/`), each with its own `README.md`.
@@ -90,24 +92,36 @@ request/response, an `onEvent` render stream, and an `onClose` signal for unexpe
 - **LLM providers** — reached by pi, not by the extension. Auth and model config live in
   `~/.pi/agent/` and are shared with the pi CLI.
 - **`wingman-relay`** — a separate, user-deployed repository that routes encrypted frames and serves
-  the phone's loader. Wingman opens outbound WebSockets to it; this repository contains no relay
-  deployment or backend service.
+  the phone's page. Wingman opens outbound WebSockets to it; this repository contains no relay
+  deployment or backend service. It is also the home of the **Sqowe remote kit**, shared by every
+  Sqowe app that is continued from a phone: the npm package **`@sqowe/remote-protocol`** — the
+  protocol (`.`), the host's side (`/host`) and the mock relay for tests (`/testing`) — which
+  esbuild and Vite bundle into Wingman at build time, and the phone's page, **Sqowe Remote**
+  (loader 2), which the relay builds and serves. Until the package's first publish to npm, Wingman
+  takes it from a sibling checkout (`file:../wingman-relay/packages/remote-protocol`).
 - **Browser push services** — reached directly by the extension host when a paired phone subscribes;
   the relay does not send Web Push notifications.
 
 ### 4.5 Remote Control
-`RemoteManager` owns a window's Remote Control lifecycle and settings; `RemoteSession` and
-`RelayClient` own its relay connection. Pairing and per-device secrets are shared by the windows of a
-VS Code profile. `ViewHub` fans the host's allow-listed messages out to connected phones and handles
-catch-up; `DialogBroker` keeps every blocking question on every surface and accepts the first answer.
-The host also owns device revocation, encrypted UI delivery, and Web Push subscriptions and sending.
+`RemoteManager` owns a window's Remote Control lifecycle and settings. The app-neutral machinery comes
+from the kit's `@sqowe/remote-protocol/host`: `RemoteSession` and `RelayClient` own the relay
+connection, `PairingManager` and `DeviceStore` the pairing and the device list shared by the windows
+of a VS Code profile, `DeviceSession` each phone's encrypted session, and the push modules Web Push
+subscriptions and sending. Wingman supplies its own parts as options (`kit-options.ts`): its name,
+the words of its notifications, which of its messages are question cards, and the names a pairing
+carries. `ViewHub` fans the host's allow-listed messages out to connected phones and handles
+catch-up; `DialogBroker` keeps every blocking question on every surface, accepts the first answer,
+and gives the phones' loader the number of questions waiting. The host also owns device revocation
+and encrypted UI delivery.
 
-The phone has two build artifacts: the UI in `dist/remote/`, shipped in the VSIX and delivered by the
-extension, and the small loader in `dist/remote-loader/`, copied into `wingman-relay`. The loader owns
-pairing, browser storage, connections, and the versioned `window.wingmanLoader` API; the delivered UI
-reuses the React chat through its remote channel. Remote Control is off by default and is an optional
-path around the existing host and webview, not a second agent runtime. Coding rules:
-[AI_EXTENSION_HOST.md](AI_EXTENSION_HOST.md) and [AI_WEBVIEW.md](AI_WEBVIEW.md).
+The phone page has two parts. The UI, in `dist/remote/`, is shipped in the VSIX and delivered by the
+extension through the encrypted channel; it reuses the React chat through its remote channel. The
+loader — **Sqowe Remote** — is built and served by the relay. It owns pairing (one per computer, so a
+phone can be paired with several computers and Sqowe apps on one relay), browser storage, a
+connection to every paired computer, a service worker registration per computer for push, and the
+versioned `window.wingmanLoader` API; it runs one computer's UI at a time. Remote Control is off by
+default and is an optional path around the existing host and webview, not a second agent runtime.
+Coding rules: [AI_EXTENSION_HOST.md](AI_EXTENSION_HOST.md) and [AI_WEBVIEW.md](AI_WEBVIEW.md).
 
 ## 5. Data Flow & Runtime Model
 
@@ -140,7 +154,9 @@ Config is shared with the CLI by default (no dir overrides); sessions are writte
 ## 7. Stability Zones
 
 - **Stable** — the host↔webview message contract (`src/shared/messages.ts`) and the
-  `AgentTransport` interface. Change these deliberately; many call sites depend on them.
+  `AgentTransport` interface. Change these deliberately; many call sites depend on them. The Sqowe
+  remote kit (`@sqowe/remote-protocol`) is shared with other Sqowe apps: it changes in its own
+  repository and reaches Wingman as a new version, never as a module copied back here.
 - **Semi-stable** — webview components and native command wiring; expected to evolve with the UX.
 - **Experimental** — anything depending on pi's pre-1.0 surface. The RPC protocol is treated as the
   stabler contract; pin a tested pi version and isolate churn behind `AgentTransport`.
@@ -164,6 +180,8 @@ All AI coders MUST:
 - [AI_EXTENSION_HOST.md](AI_EXTENSION_HOST.md) — extension host (Node / TypeScript).
 - [AI_WEBVIEW.md](AI_WEBVIEW.md) — webview UI (React + Vite + Zustand).
 - [AI_PI_RPC.md](AI_PI_RPC.md) — the pi RPC contract.
+- The kit's own rules — `AI_REMOTE_PROTOCOL.md` (the package) and `AI_LOADER.md` (the phone's
+  loader) — live in the `wingman-relay` repository and govern changes made there.
 
 ### Rule precedence (highest → lowest)
 

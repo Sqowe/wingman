@@ -13,18 +13,26 @@ event stream natively in a webview, and wires pi's `edit` tool into VS Code's di
 > [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) is the authoritative design source;
 > see its milestone table for per-phase as-built notes.
 >
-> Build & test: `npm run build` (esbuild host + Vite webview, the phone's UI and its loader),
-> `npm test` (host vitest + webview vitest), `npm run typecheck`. Currently 1748 host + 481
+> Build & test: `npm run build` (esbuild host + Vite webview and the phone's UI),
+> `npm test` (host vitest + webview vitest), `npm run typecheck`. Currently 1334 host + 495
 > webview unit tests.
 >
 > **Remote Control** — continuing the session that is open in VS Code from a phone or another
-> browser — is in progress: the crypto and the protocol, the host's connection, the pairing, the
-> phones' side of the session, the phone page and the DialogBroker — every question on every
-> surface, the first answer wins — are built (stages 1, 3a, 3b, 3c, 4, 5). The phone's
-> UI builds into `dist/remote/` (shipped in the VSIX); the loader into `dist/remote-loader/`,
-> which the relay's `npm run copy:loader` takes. The design is
+> browser — is built (stages 1–7): the crypto and the protocol, the host's connection, the
+> pairing, the phones' side of the session, the phone page, the DialogBroker — every question on
+> every surface, the first answer wins — and push notifications. The checks on physical phones
+> are still open. The phone's UI builds into `dist/remote/` (shipped in the VSIX). The design is
 > [docs/design/remote-control.md](docs/design/remote-control.md); the relay the user runs
 > themselves lives in a **separate repository**, `~/src/wingman-relay`.
+>
+> **The Sqowe remote kit** (2026-12-11, [docs/design/remote-kit-adoption.md](docs/design/remote-kit-adoption.md)):
+> the app-neutral parts of Remote Control live in `~/src/wingman-relay` — the protocol, the
+> host's side and the mock relay as the npm package `@sqowe/remote-protocol` (`/host`,
+> `/testing`), and the phone's loader, **Sqowe Remote**, which the relay builds and serves
+> (loader 2). Until the package's first publish it is a `file:` dependency on
+> `../wingman-relay/packages/remote-protocol`, installed as a copy: after a kit change, run
+> `npm run build:packages` there, then `rm -rf node_modules/@sqowe/remote-protocol && npm install`
+> here. Don't push the GitHub mirror before the package is on npm.
 
 ## Read before making changes
 
