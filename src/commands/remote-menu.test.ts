@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { REMOTE_STATE_CONTEXT_KEY } from '../remote/remote-session';
+import { REMOTE_STATE_CONTEXT_KEY } from '../remote/settings';
 
 interface MenuContribution {
   command: string;

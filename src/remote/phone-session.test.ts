@@ -16,13 +16,15 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MockRelay } from './mock-relay';
-import { RemoteSession } from './remote-session';
+import { MockRelay, testPhoneSockets, type TestPhoneSockets } from '@sqowe/remote-protocol/testing';
+import {
+  RemoteSession,
+  DeviceStore,
+  RemoteUiBundleProvider,
+  type DeviceSecrets,
+  type RemoteUiProvider,
+} from '@sqowe/remote-protocol/host';
 import { ViewHub, type RemoteHostBridge } from './view-hub';
-import { DeviceStore, type DeviceSecrets } from './device-store';
-import { RemoteUiBundleProvider } from './ui-bundle';
-import type { RemoteUiProvider } from './device-session';
-import { testPhoneSockets, type TestPhoneSockets } from './test-phone-socket';
 import {
   base64Decode,
   importDeviceKey,

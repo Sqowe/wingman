@@ -38,8 +38,7 @@ import {
 } from '@sqowe/remote-protocol';
 import { webcrypto } from 'node:crypto';
 import { ViewHub, type PhoneSession } from '../remote/view-hub';
-import type { DeviceStore } from '../remote/device-store';
-import type { DeviceSessionOptions } from '../remote/device-session';
+import type { DeviceStore, DeviceSessionOptions } from '@sqowe/remote-protocol/host';
 import type { HostMessage } from '../shared/messages';
 
 /**

@@ -23,7 +23,7 @@ import { registerSessions } from './sessions';
 import { promptForTrust, registerTrustCommands } from './trust/trust-commands';
 import { RemoteManager } from './remote/remote-manager';
 import { readRemoteSettings } from './remote/settings-host';
-import { RemoteUiBundleProvider } from './remote/ui-bundle';
+import { RemoteUiBundleProvider } from '@sqowe/remote-protocol/host';
 import type { RemoteCrypto } from '@sqowe/remote-protocol';
 import { setRemoteRelayToken, startRemoteControl, stopRemoteControl, pairPhone, manageRemoteDevices } from './commands/remote';
 import type { DialogStyle } from './ui-protocol/bridge';

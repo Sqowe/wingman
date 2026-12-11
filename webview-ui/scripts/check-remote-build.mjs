@@ -1,11 +1,11 @@
 // Check the phone UI's build — the last step of `npm run build:remote`.
 //
 // The extension packs dist/remote/main.js and main.css into one container and
-// sends it to the phone (src/remote/ui-bundle.ts); the loader runs them from
-// blob: URLs. This fails the build, here, when the output is not that:
-// exactly the two files, not empty; the phone's channel swapped in for VS
-// Code's (a phone page that calls acquireVsCodeApi would not start); and
-// nothing the page's security policy forbids.
+// sends it to the phone (the UI bundle of @sqowe/remote-protocol/host); the
+// loader runs them from blob: URLs. This fails the build, here, when the
+// output is not that: exactly the two files, not empty; the phone's channel
+// swapped in for VS Code's (a phone page that calls acquireVsCodeApi would
+// not start); and nothing the page's security policy forbids.
 //
 // Usage: node scripts/check-remote-build.mjs [dir]
 

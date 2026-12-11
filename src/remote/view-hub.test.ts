@@ -19,7 +19,7 @@ import {
   type PhoneSession,
   type ViewHubOptions,
 } from './view-hub';
-import type { DeviceStore } from './device-store';
+import type { DeviceStore, DeviceSessionOptions } from '@sqowe/remote-protocol/host';
 import {
   base64Decode,
   base64Encode,
@@ -31,7 +31,6 @@ import {
 } from '@sqowe/remote-protocol';
 import { transcriptForPhone, eventForPhone } from '../shared/remote-allow-list';
 import type { HostMessage } from '../shared/messages';
-import type { DeviceSessionOptions } from './device-session';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;
 

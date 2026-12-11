@@ -8,12 +8,8 @@
  */
 
 import * as vscode from 'vscode';
-import {
-  normalizeRelayUrl,
-  normalizeToolOutputLimit,
-  REMOTE_CONFIG_SECTION,
-  type RemoteSettings,
-} from './settings';
+import { normalizeRelayUrl } from '@sqowe/remote-protocol/host';
+import { normalizeToolOutputLimit, REMOTE_CONFIG_SECTION, type RemoteSettings } from './settings';
 
 /**
  * Read the Remote Control settings.

@@ -1056,9 +1056,10 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   /**
    * Show a pairing code in the transcript.
    *
-   * The QR matrix is computed by the host (`src/remote/qr.ts`) and drawn by
-   * the webview: a `data:` image would mean a CSP change, and injected HTML
-   * is not allowed in the webview at all.
+   * The QR matrix is computed by the host (`qr` of
+   * `@sqowe/remote-protocol/host`) and drawn by the webview: a `data:` image
+   * would mean a CSP change, and injected HTML is not allowed in the webview
+   * at all.
    *
    * The card is **kept**, and re-posted when the webview says it is ready:
    * the pairing may be begun while the chat panel is closed, or before React

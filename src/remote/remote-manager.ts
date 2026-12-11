@@ -18,19 +18,27 @@
  */
 
 import * as vscode from 'vscode';
-import { resolveMachineId } from './machine-id';
-import { RemoteSession, type RemoteSessionState } from './remote-session';
+import {
+  resolveMachineId,
+  RemoteSession,
+  DeviceStore,
+  isDeviceSecret,
+  PairingManager,
+  PushStore,
+  isPushSecret,
+  PushSender,
+  PushNotifier,
+  normalizeRelayUrl,
+  type PairingCard,
+  type RemoteSessionState,
+  type RemoteUiProvider,
+} from '@sqowe/remote-protocol/host';
 import { RemoteStatusBar } from './status-bar';
 import { REMOTE_SELF_HOSTING_URL } from './guide';
-import { normalizeRelayUrl, type RemoteSettings } from './settings';
+import type { RemoteSettings } from './settings';
 import { readRemoteSettings } from './settings-host';
-import { DeviceStore, isDeviceSecret } from './device-store';
-import { PairingManager } from './pairing';
 import { ViewHub, type RemoteHostBridge } from './view-hub';
-import { PushStore, isPushSecret } from './push-store';
-import { PushSender } from './push-sender';
-import { PushNotifier } from './push-notifier';
-import type { RemoteUiProvider } from './device-session';
+import { WINGMAN_PUSH_WORDING } from './kit-options';
 import type { PairingCodeMessage } from '../shared/messages';
 import { webcrypto } from 'node:crypto';
 import type { RemoteCrypto } from '@sqowe/remote-protocol';
@@ -207,6 +215,17 @@ export function showStartOutcomeNotice(notice: StartOutcomeNotice | undefined): 
     }
     void vscode.commands.executeCommand('sqoweWingman.remoteSetToken');
   });
+}
+
+/**
+ * The pairing card as the chat view shows it.
+ *
+ * The kit reports the card as its own type; the view's message is the same
+ * card under Wingman's message type. A state the kit adds and the view does
+ * not know fails to compile here.
+ */
+export function pairingCodeMessage(card: PairingCard): PairingCodeMessage {
+  return { type: 'pairingCode', ...card };
 }
 
 /**
@@ -569,6 +588,7 @@ export class RemoteManager implements vscode.Disposable {
       room: session.roomId,
       roomName: () => this._roomName(),
       relayBase: relayUrl,
+      wording: WINGMAN_PUSH_WORDING,
       deviceIds: () => (this._devices.unavailable ? [] : this._devices.cachedIds()),
       windowFocused: () => (this._options.windowFocused ?? (() => vscode.window.state.focused))(),
       phoneVisible: () => this._hub?.anyPhoneVisible === true,
@@ -620,7 +640,7 @@ export class RemoteManager implements vscode.Disposable {
       openChannel: (pairId) => session.openPairingChannel(pairId),
       closeChannel: (pairId) => session.closePairingChannel(pairId),
       sendFrame: (pairId, ct) => session.sendPairFrame(pairId, ct),
-      show: (card) => this._options.showPairingCode?.(card),
+      show: (card) => this._options.showPairingCode?.(pairingCodeMessage(card)),
       approve: (deviceName) => this._approveDevice(deviceName),
       onStoreFailure: (err) => this._handleStoreFailure(err),
       log: (line) => this._options.log?.(`[remote] ${line}`),
@@ -695,7 +715,7 @@ export class RemoteManager implements vscode.Disposable {
       );
       return null;
     }
-    let card: PairingCodeMessage | null;
+    let card: PairingCard | null;
     try {
       card = await pairing.begin();
     } catch (err) {
@@ -711,8 +731,9 @@ export class RemoteManager implements vscode.Disposable {
       void vscode.window.showErrorMessage(
         'Sqowe Wingman: the relay refused the pairing channel. The details are in the output channel.',
       );
+      return null;
     }
-    return card;
+    return pairingCodeMessage(card);
   }
 
   /**

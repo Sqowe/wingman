@@ -59,8 +59,13 @@ import {
 } from '@sqowe/remote-protocol';
 import type { HostMessage, UiDialogAnswerValue, UiDialogCancelMessage } from '../shared/messages';
 import { CatchupBuffer, isInTranscript, transcriptIdentities } from './catchup-buffer';
-import { DeviceSession, type DeviceSessionOptions, type RemoteUiProvider } from './device-session';
-import type { DeviceStore } from './device-store';
+import { WINGMAN_APP_NAME, wingmanQuestionCards } from './kit-options';
+import {
+  DeviceSession,
+  type DeviceSessionOptions,
+  type RemoteUiProvider,
+  type DeviceStore,
+} from '@sqowe/remote-protocol/host';
 
 /**
  * How long the phone's events are collected before they are sent.
@@ -280,7 +285,7 @@ export interface ViewHubOptions {
  * What a phone may ask of push — and how push stands for it afterwards.
  *
  * The hub carries the questions and the answers; what they mean is the
- * notifier's business (`push-notifier.ts`).
+ * notifier's business (`PushNotifier` of `@sqowe/remote-protocol/host`).
  */
 export interface PhonePushHandler {
   status(deviceId: string): Promise<RemotePushStatus>;
@@ -1059,6 +1064,10 @@ export class ViewHub {
         room: this._options.room,
         ...(this._options.roomName !== undefined ? { roomName: this._options.roomName } : {}),
         version: this._options.version,
+        // Wingman's part of the session: its name in the phone's notices,
+        // and which of its messages are question cards.
+        appName: WINGMAN_APP_NAME,
+        questionCards: wingmanQuestionCards,
         send: (sealed) => this._options.send(deviceId, sealed),
         ...(this._options.ui ? { ui: this._options.ui } : {}),
         events: {

@@ -17,7 +17,7 @@ vi.mock('vscode', async () => import('../__mocks__/vscode'));
 import * as vscode from 'vscode';
 import { startRemoteControl, stopRemoteControl, setRemoteRelayToken, pairPhone, manageRemoteDevices } from './remote';
 import { RemoteManager, REMOTE_TOKEN_SECRET_KEY } from '../remote/remote-manager';
-import { MockRelay } from '../remote/mock-relay';
+import { MockRelay } from '@sqowe/remote-protocol/testing';
 
 const TOKEN = 'relay-token-for-tests';
 

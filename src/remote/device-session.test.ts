@@ -15,11 +15,16 @@
 import { webcrypto } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MockRelay } from './mock-relay';
-import { DeviceSession, REMOTE_MAX_DEFERRED_CARDS } from './device-session';
-import { RemoteSession } from './remote-session';
+import { MockRelay } from '@sqowe/remote-protocol/testing';
+import {
+  DeviceSession,
+  REMOTE_MAX_DEFERRED_CARDS,
+  RemoteSession,
+  DeviceStore,
+  type DeviceSecrets,
+} from '@sqowe/remote-protocol/host';
 import { ViewHub, REMOTE_MAX_BATCH_BYTES, type RemoteHostBridge } from './view-hub';
-import { DeviceStore, type DeviceSecrets } from './device-store';
+import { WINGMAN_APP_NAME, wingmanQuestionCards } from './kit-options';
 import {
   base64Decode,
   base64Encode,
@@ -297,6 +302,9 @@ async function phoneThatHasNotGreeted(): Promise<{
     deviceKey: new Uint8Array(32).fill(3),
     room: 'room-1',
     version: '0.4.7',
+    // Wingman's cards, as the hub hands them to every session it makes.
+    appName: WINGMAN_APP_NAME,
+    questionCards: wingmanQuestionCards,
     send: (ct) => {
       sent.push(ct);
       return true;

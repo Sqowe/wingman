@@ -12,7 +12,7 @@ vi.mock('vscode', async () => import('../__mocks__/vscode'));
 
 import * as vscode from 'vscode';
 import { RemoteStatusBar } from './status-bar';
-import { REMOTE_STATE_CONTEXT_KEY } from './remote-session';
+import { REMOTE_STATE_CONTEXT_KEY } from './settings';
 
 afterEach(() => {
   vi.restoreAllMocks();

@@ -17,7 +17,7 @@ vi.mock('vscode', async () => import('../__mocks__/vscode'));
 import * as vscode from 'vscode';
 import type { SecretStorage } from 'vscode';
 import { FORGET_PAIRED_DEVICES, RemoteManager, REMOTE_TOKEN_SECRET_KEY } from './remote-manager';
-import { REMOTE_STATE_CONTEXT_KEY } from './remote-session';
+import { PushSender } from '@sqowe/remote-protocol/host';
 import type { PairingCodeMessage } from '../shared/messages';
 import { WebSocket } from 'ws';
 import { createECDH, randomBytes as nodeRandomBytes, webcrypto } from 'node:crypto';
@@ -49,10 +49,9 @@ import {
   type RemoteCrypto,
   type RemotePairMessage,
 } from '@sqowe/remote-protocol';
-import { MockRelay } from './mock-relay';
+import { MockRelay } from '@sqowe/remote-protocol/testing';
 import type { PhoneChannel, RemoteHostBridge } from './view-hub';
-import { PushSender } from './push-sender';
-import type { RemoteSettings } from './settings';
+import { REMOTE_STATE_CONTEXT_KEY, type RemoteSettings } from './settings';
 
 const TOKEN = 'relay-token-for-tests';
 const MACHINE = 'machine-1';

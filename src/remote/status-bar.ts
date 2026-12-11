@@ -12,7 +12,8 @@
  */
 
 import * as vscode from 'vscode';
-import { REMOTE_STATE_CONTEXT_KEY, type RemoteSessionState } from './remote-session';
+import type { RemoteSessionState } from '@sqowe/remote-protocol/host';
+import { REMOTE_STATE_CONTEXT_KEY } from './settings';
 
 export class RemoteStatusBar implements vscode.Disposable {
   private readonly _item: vscode.StatusBarItem;
