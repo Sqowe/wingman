@@ -97,8 +97,8 @@ request/response, an `onEvent` render stream, and an `onClose` signal for unexpe
   Sqowe app that is continued from a phone: the npm package **`@sqowe/remote-protocol`** — the
   protocol (`.`), the host's side (`/host`) and the mock relay for tests (`/testing`) — which
   esbuild and Vite bundle into Wingman at build time, and the phone's page, **Sqowe Remote**
-  (loader 2), which the relay builds and serves. Until the package's first publish to npm, Wingman
-  takes it from a sibling checkout (`file:../wingman-relay/packages/remote-protocol`).
+  (loader 2), which the relay builds and serves. Wingman takes the package from npm, as a
+  development dependency: it is bundled, so the VSIX carries no `node_modules`.
 - **Browser push services** — reached directly by the extension host when a paired phone subscribes;
   the relay does not send Web Push notifications.
 

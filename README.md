@@ -353,10 +353,10 @@ The repo builds the host and two web targets:
 - `webview-ui/src/remote/` — the phone UI, built as one JS and one CSS file into `dist/remote/`
   and shipped in the VSIX for encrypted delivery by the extension.
 
-Remote Control's protocol and its app-neutral host side come from the package
-`@sqowe/remote-protocol`, built in the `wingman-relay` repository, which also builds the phone's
-page. Until the package is published to npm, it is taken from a checkout of `wingman-relay` next to
-this one: run `npm run build:packages` there before installing here.
+Remote Control's protocol and its app-neutral host side come from the npm package
+[`@sqowe/remote-protocol`](https://www.npmjs.com/package/@sqowe/remote-protocol), built in the
+`wingman-relay` repository, which also builds the phone's page. `npm run install:all` installs it
+with the rest.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and the `AI_*.md` files for the coding contracts.
 

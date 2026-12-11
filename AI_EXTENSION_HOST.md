@@ -138,10 +138,12 @@ the relay repository's `AI_REMOTE_PROTOCOL.md`.
   and reaches Wingman through the package — never by copying the module back. Wingman's own part
   goes in through the kit's options (`kit-options.ts`): its name, the words of its notifications,
   which of its messages are question cards, the names a pairing carries, the number of questions
-  waiting. A new Wingman word or message type is an option, not a literal in the kit. Until the
-  package is on npm it is a `file:` dependency installed as a copy: after a kit change, build it
-  there (`npm run build:packages`), then `rm -rf node_modules/@sqowe/remote-protocol && npm install`
-  here — a plain `npm install` keeps the old copy while the version is unchanged.
+  waiting. A new Wingman word or message type is an option, not a literal in the kit. The
+  package comes from npm: a kit change reaches Wingman as a new published version, and the range
+  in `package.json` is raised to take it. To try a kit change before it is published, pack it in
+  the kit (`npm pack` in `packages/remote-protocol`) and install the tarball here with
+  `npm install --no-save <file>.tgz`; never commit a `file:` or tarball dependency, and run
+  `npm ci` afterwards to return to the published version.
 - **The allow-list is shared, and it is the whole of the phone's narrowness.** What a phone may
   see and what it may say live in `src/shared/remote-allow-list.ts` — in `src/shared/`, so that
   the host and the phone use the same one. Everything that is not on the list is dropped and
