@@ -41,8 +41,8 @@ Then either run it in an Extension Development Host (press F5 in VS Code) or pac
 install a VSIX:
 
 ```sh
-npm run vsce:package                       # produces sqowe-wingman-0.5.5.vsix
-code --install-extension sqowe-wingman-0.5.5.vsix
+npm run vsce:package                       # produces sqowe-wingman-0.6.0.vsix
+code --install-extension sqowe-wingman-0.6.0.vsix
 ```
 
 Or in VS Code: Extensions view → ⋯ menu → Install from VSIX… → pick the file, then reload.
