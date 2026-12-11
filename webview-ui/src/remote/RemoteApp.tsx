@@ -9,8 +9,9 @@
  * waiting on, so that a window that needs an answer is seen from any other
  * (design doc §5.4, §6.3).
  *
- * Opening another window starts the page again on it (`loader-api.ts`):
- * the page is then that window's from the start, its UI included.
+ * Opening another window starts the page again on it (`loader-api` of
+ * `@sqowe/remote-protocol`): the page is then that window's from the start,
+ * its UI included.
  *
  * The list of windows also holds the phone's notifications (`push.ts`,
  * §9): one switch for the computer, not one per window — the computer's
@@ -18,9 +19,13 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import type { DeviceClientState, RoomInfo } from '@shared/remote-device-client';
+import {
+  loaderApi,
+  type DeviceClientState,
+  type RoomInfo,
+  type WingmanLoaderApi,
+} from '@sqowe/remote-protocol';
 import App from '../App';
-import { loaderApi, type WingmanLoaderApi } from './loader-api';
 import { onQuestionsChanged, openQuestions } from './remoteApi';
 import { PushController, type PushPlatform, type PushView } from './push';
 import './remote.css';

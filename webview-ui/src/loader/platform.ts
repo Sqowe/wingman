@@ -14,8 +14,11 @@
  *   the app (§5.2).
  */
 
-import type { RemoteGunzip, RemoteUiFiles } from '@shared/remote-ui-container';
-import { REMOTE_MAX_DEVICE_NAME_CHARS } from '@shared/remote-messages';
+import {
+  REMOTE_MAX_DEVICE_NAME_CHARS,
+  type RemoteGunzip,
+  type RemoteUiFiles,
+} from '@sqowe/remote-protocol';
 
 /** Unpack gzip with the browser's own decompression, at most `maxBytes`. */
 export const browserGunzip: RemoteGunzip = async (compressed, maxBytes) => {

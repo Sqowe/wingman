@@ -14,10 +14,7 @@ import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { MockRelay } from './mock-relay';
 import { RelayClient, type RelayCloseInfo } from './relay-client';
-import {
-  RELAY_REVISION,
-  encodeRelayEnvelope,
-} from '../shared/remote-envelope';
+import { RELAY_REVISION, encodeRelayEnvelope } from '@sqowe/remote-protocol';
 
 const TOKEN = 'relay-token-for-tests';
 const MACHINE = 'machine-1';

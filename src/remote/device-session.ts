@@ -42,23 +42,19 @@ import {
   openFrame,
   sealFrame,
   utf8,
-  type RemoteCrypto,
-  type RemoteCryptoKey,
-} from '../shared/remote-crypto';
-import {
   buildHandshakeChallenge,
   createHandshakeNonce,
   decodeNonce,
   deriveHandshakeSessionKey,
   isOpenHandshakeFrame,
-} from '../shared/remote-handshake';
-import {
   parseRemoteHandshakeMessage,
   parseRemoteInnerMessage,
+  messageToPlaintexts,
+  sizeOfJson,
+  type RemoteCrypto,
+  type RemoteCryptoKey,
   type RemoteInnerMessage,
-} from '../shared/remote-messages';
-import { messageToPlaintexts } from '../shared/remote-parts';
-import { sizeOfJson } from '../shared/json-size';
+} from '@sqowe/remote-protocol';
 
 /** The UI bundle of the installed extension — what the phone page runs. */
 export interface RemoteUiBundle {

@@ -21,12 +21,9 @@ import { REMOTE_STATE_CONTEXT_KEY } from './remote-session';
 import type { PairingCodeMessage } from '../shared/messages';
 import { WebSocket } from 'ws';
 import { createECDH, randomBytes as nodeRandomBytes, webcrypto } from 'node:crypto';
-import { decodeRelayEnvelope, encodeRelayEnvelope } from '../shared/remote-envelope';
-import { MockRelay } from './mock-relay';
-import type { PhoneChannel, RemoteHostBridge } from './view-hub';
-import { PushSender } from './push-sender';
-import type { RemoteSettings } from './settings';
 import {
+  decodeRelayEnvelope,
+  encodeRelayEnvelope,
   base64Decode,
   base64Encode,
   derivePairKey,
@@ -37,27 +34,25 @@ import {
   pairAad,
   sealFrame,
   utf8,
-  type RemoteCrypto,
-} from '../shared/remote-crypto';
-import {
   buildPairInit,
   PAIR_DIRECTION_HOST,
   PAIR_DIRECTION_PAGE,
   pairIdFromSecret,
   parsePairingFragment,
-} from '../shared/remote-pairing';
-import {
   buildHandshakeInit,
   decodeNonce,
   deriveHandshakeSessionKey,
-} from '../shared/remote-handshake';
-import {
   parseRemoteHandshakeMessage,
   parseRemoteInnerMessage,
   parseRemotePairHandshakeMessage,
   parseRemotePairMessage,
+  type RemoteCrypto,
   type RemotePairMessage,
-} from '../shared/remote-messages';
+} from '@sqowe/remote-protocol';
+import { MockRelay } from './mock-relay';
+import type { PhoneChannel, RemoteHostBridge } from './view-hub';
+import { PushSender } from './push-sender';
+import type { RemoteSettings } from './settings';
 
 const TOKEN = 'relay-token-for-tests';
 const MACHINE = 'machine-1';

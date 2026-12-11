@@ -47,16 +47,17 @@ import {
   phoneMessage,
   REMOTE_DEFAULT_TOOL_OUTPUT_LIMIT,
 } from '../shared/remote-allow-list';
-import { base64Decode, type RemoteCrypto } from '../shared/remote-crypto';
-import { sizeOfJson } from '../shared/json-size';
+import {
+  base64Decode,
+  sizeOfJson,
+  REMOTE_MAX_BATCH_MESSAGES as REMOTE_MAX_BATCH_MESSAGES_LIMIT,
+  RELAY_MAX_FRAME_BYTES,
+  type RemoteCrypto,
+  type RemoteHostBatch,
+  type RemoteInnerMessage,
+  type RemotePushStatus,
+} from '@sqowe/remote-protocol';
 import type { HostMessage, UiDialogAnswerValue, UiDialogCancelMessage } from '../shared/messages';
-import type {
-  RemoteHostBatch,
-  RemoteInnerMessage,
-  RemotePushStatus,
-} from '../shared/remote-messages';
-import { REMOTE_MAX_BATCH_MESSAGES as REMOTE_MAX_BATCH_MESSAGES_LIMIT } from '../shared/remote-messages';
-import { RELAY_MAX_FRAME_BYTES } from '../shared/remote-envelope';
 import { CatchupBuffer, isInTranscript, transcriptIdentities } from './catchup-buffer';
 import { DeviceSession, type DeviceSessionOptions, type RemoteUiProvider } from './device-session';
 import type { DeviceStore } from './device-store';
@@ -75,9 +76,10 @@ export const REMOTE_BATCH_INTERVAL_MS = 50;
  * This bound is **not** what keeps a frame inside the relay's 1 MiB cap
  * (§5.1, §15.3): the session does that. Every inner message whose JSON is
  * larger than a part — a batch, the transcript, the UI bundle — leaves in
- * parts of at most `REMOTE_PART_BYTES` (`remote-parts.ts`), and each part
- * is one frame well inside the cap. A batch over this bound, or a single
- * event that is larger than it, travels in parts too.
+ * parts of at most `REMOTE_PART_BYTES` (`remote-parts` of
+ * `@sqowe/remote-protocol`), and each part is one frame well inside the cap.
+ * A batch over this bound, or a single event that is larger than it, travels
+ * in parts too.
  *
  * What this bound does is keep a batch from growing without end: the
  * events of a burst are collected into batches of about a frame each, and
@@ -1646,7 +1648,8 @@ const BATCH_ENVELOPE_BYTES = sizeOfJson({ t: 'hostBatch', messages: [] });
  *
  * A single message that is larger than the bound goes in a batch of its
  * own. That is not a frame over the relay's cap: the session sends any
- * message larger than a part in parts (§5.1, `remote-parts.ts`).
+ * message larger than a part in parts (§5.1, `remote-parts` of
+ * `@sqowe/remote-protocol`).
  */
 export function splitBySize(messages: HostMessage[]): HostMessage[][] {
   const chunks: HostMessage[][] = [];

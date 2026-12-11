@@ -87,7 +87,7 @@ import {
   decodeRelayEnvelope,
   encodeRelayEnvelope,
   type RelayEnvelope,
-} from '../shared/remote-envelope';
+} from '@sqowe/remote-protocol';
 
 /** How a phone is refused: the close code and the reason it reads. */
 interface Refusal {

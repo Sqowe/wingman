@@ -1,12 +1,13 @@
 /**
  * The phone's sessions, played by the phone's own code against the real host.
  *
- * `remote-device-client.ts` is what the phone page runs; here it runs in
- * Node, over the mock relay, against the real session, the real hub, the
- * real device store and the real UI provider reading a real build. What is
- * proved: the phone reaches every window, greets them one after another,
- * takes the UI once and checks it, opens a room and is given it, speaks to
- * the host, and is told every ending the user has to know about.
+ * `remote-device-client` of `@sqowe/remote-protocol` is what the phone page
+ * runs; here it runs in Node, over the mock relay, against the real session,
+ * the real hub, the real device store and the real UI provider reading a real
+ * build. What is proved: the phone reaches every window, greets them one
+ * after another, takes the UI once and checks it, opens a room and is given
+ * it, speaks to the host, and is told every ending the user has to know
+ * about.
  */
 
 import { webcrypto } from 'node:crypto';
@@ -26,15 +27,14 @@ import {
   base64Decode,
   importDeviceKey,
   randomBytes,
-  type RemoteCrypto,
-} from '../shared/remote-crypto';
-import {
   DeviceClient,
+  unpackUiBundle,
+  type RemoteCrypto,
   type DeviceClientOptions,
   type DeviceClientState,
   type RoomInfo,
-} from '../shared/remote-device-client';
-import { unpackUiBundle, type RemoteUiFiles } from '../shared/remote-ui-container';
+  type RemoteUiFiles,
+} from '@sqowe/remote-protocol';
 import type { HostMessage } from '../shared/messages';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;

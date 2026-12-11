@@ -20,7 +20,7 @@ import {
   decodeRelayEnvelope,
   encodeRelayEnvelope,
   type RelayEnvelope,
-} from '../shared/remote-envelope';
+} from '@sqowe/remote-protocol';
 
 const TOKEN = 'relay-token-for-tests';
 

@@ -30,23 +30,20 @@ import {
   utf8,
   DIRECTION_DEVICE_TO_HOST,
   DIRECTION_HOST_TO_DEVICE,
-  type RemoteCrypto,
-  type RemoteCryptoKey,
-} from '../shared/remote-crypto';
-import {
   buildHandshakeInit,
   deriveHandshakeSessionKey,
   isOpenHandshakeFrame,
   openHandshakeProof,
-} from '../shared/remote-handshake';
-import { parseRemoteHandshakeMessage, parseRemoteInnerMessage } from '../shared/remote-messages';
-import {
+  parseRemoteHandshakeMessage,
+  parseRemoteInnerMessage,
   decodeRelayEnvelope,
   encodeRelayEnvelope,
   RELAY_MAX_FRAME_BYTES,
+  sizeOfJson,
+  type RemoteCrypto,
+  type RemoteCryptoKey,
   type RelayEnvelope,
-} from '../shared/remote-envelope';
-import { sizeOfJson } from '../shared/json-size';
+} from '@sqowe/remote-protocol';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;
 const TOKEN = 'relay-token-for-tests';

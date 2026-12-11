@@ -18,7 +18,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import type { RelayEnvelope } from '../shared/remote-envelope';
+import type { RelayEnvelope } from '@sqowe/remote-protocol';
 import {
   RelayClient,
   relayIsTooOld,

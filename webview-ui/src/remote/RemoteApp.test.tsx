@@ -10,10 +10,14 @@
 import { StrictMode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DeviceClientState, RoomInfo } from '@shared/remote-device-client';
-import { LOADER_API_GLOBAL, type WingmanLoaderApi } from './loader-api';
+import {
+  LOADER_API_GLOBAL,
+  base64UrlEncode,
+  type DeviceClientState,
+  type RoomInfo,
+  type WingmanLoaderApi,
+} from '@sqowe/remote-protocol';
 import type { PushPlatform } from './push';
-import { base64UrlEncode } from '@shared/remote-crypto';
 
 vi.mock('../App', () => ({ default: () => <div data-testid="chat">the chat</div> }));
 

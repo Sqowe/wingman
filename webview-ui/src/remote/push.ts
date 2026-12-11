@@ -61,9 +61,12 @@
  * loader.
  */
 
-import { base64UrlDecode } from '@shared/remote-crypto';
-import { parseRemoteInnerMessage, type RemotePushStatus } from '@shared/remote-messages';
-import type { WingmanLoaderApi } from './loader-api';
+import {
+  base64UrlDecode,
+  parseRemoteInnerMessage,
+  type RemotePushStatus,
+  type WingmanLoaderApi,
+} from '@sqowe/remote-protocol';
 
 /** What the browser offers for push. */
 export type PushSupport =

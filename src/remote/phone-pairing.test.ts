@@ -16,16 +16,18 @@ import { RemoteSession } from './remote-session';
 import { PairingManager } from './pairing';
 import { DeviceStore, type DeviceSecrets } from './device-store';
 import { testPhoneSockets, type TestPhoneSockets } from './test-phone-socket';
-import { base64Decode, randomBytes, type RemoteCrypto } from '../shared/remote-crypto';
-import { parsePairingFragment } from '../shared/remote-pairing';
-import { relayWebSocketBase } from '../shared/remote-phone-link';
 import {
+  base64Decode,
+  randomBytes,
+  parsePairingFragment,
+  relayWebSocketBase,
   PairClient,
+  type RemoteCrypto,
   type PairAcceptedKey,
   type PairClientState,
   type PairOutcome,
-} from '../shared/remote-pair-client';
-import type { PhoneSocketFactory } from '../shared/remote-phone-link';
+  type PhoneSocketFactory,
+} from '@sqowe/remote-protocol';
 import type { PairingCodeMessage } from '../shared/messages';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;

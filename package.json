@@ -462,6 +462,7 @@
     "vsce:package": "vsce package"
   },
   "devDependencies": {
+    "@sqowe/remote-protocol": "file:../wingman-relay/packages/remote-protocol",
     "@types/mocha": "^10.0.10",
     "@types/node": "^24",
     "@types/qrcode": "^1.5.6",

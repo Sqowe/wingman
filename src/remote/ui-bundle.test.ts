@@ -14,7 +14,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RemoteUiBundleProvider, REMOTE_UI_CSS_FILE, REMOTE_UI_JS_FILE } from './ui-bundle';
-import { sha256Hex, utf8, type RemoteCrypto } from '../shared/remote-crypto';
+import { sha256Hex, utf8, type RemoteCrypto } from '@sqowe/remote-protocol';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;
 

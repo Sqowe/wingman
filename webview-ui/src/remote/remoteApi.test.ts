@@ -7,8 +7,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RoomInfo } from '@shared/remote-device-client';
-import { LOADER_API_GLOBAL, type WingmanLoaderApi } from './loader-api';
+import { LOADER_API_GLOBAL, type RoomInfo, type WingmanLoaderApi } from '@sqowe/remote-protocol';
 
 type Listener = (room: string, messages: readonly Record<string, unknown>[]) => void;
 

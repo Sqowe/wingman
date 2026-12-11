@@ -20,7 +20,7 @@
  * as functions.
  */
 
-import type { RemotePushProblem, RemotePushStatus } from '../shared/remote-messages';
+import type { RemotePushProblem, RemotePushStatus } from '@sqowe/remote-protocol';
 import { buildPushNotice, decidePush, vapidSubject, type PushKind } from './push-policy';
 import type { PushSender, PushSendRequest } from './push-sender';
 import type { PushStore } from './push-store';

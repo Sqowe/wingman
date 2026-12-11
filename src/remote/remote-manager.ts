@@ -33,7 +33,7 @@ import { PushNotifier } from './push-notifier';
 import type { RemoteUiProvider } from './device-session';
 import type { PairingCodeMessage } from '../shared/messages';
 import { webcrypto } from 'node:crypto';
-import type { RemoteCrypto } from '../shared/remote-crypto';
+import type { RemoteCrypto } from '@sqowe/remote-protocol';
 
 /** What the management list shows about a paired phone. */
 export interface RemoteDeviceInfo {

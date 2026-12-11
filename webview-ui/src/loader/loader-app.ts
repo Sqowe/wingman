@@ -9,11 +9,12 @@
  * 1. **Pairing.** A phone without a key is paired here — from the link in the
  *    QR code, scanned or pasted — and keeps its key in IndexedDB.
  * 2. **The connection.** One connection to the relay, one encrypted session
- *    per window of the computer (`remote-device-client.ts`).
+ *    per window of the computer (`remote-device-client` of
+ *    `@sqowe/remote-protocol`).
  * 3. **The UI.** The windows' greetings bring the UI of the installed
  *    extension; the loader checks it, keeps it, and runs it from `blob:`
- *    URLs — with the interface of `loader-api.ts` published first, so that
- *    the UI can reach the rooms.
+ *    URLs — with the interface of `loader-api` (`@sqowe/remote-protocol`)
+ *    published first, so that the UI can reach the rooms.
  *
  * Which room is opened: the one the address names (`#room=<id>`, which is
  * also where a notification will lead), else the one opened last, else the
@@ -25,31 +26,27 @@
  * so that the tests run the loader without one.
  */
 
-import { importDeviceKey, type RemoteCrypto, type RemoteCryptoKey } from '@shared/remote-crypto';
-import { parsePairingFragment } from '@shared/remote-pairing';
 import {
+  importDeviceKey,
+  parsePairingFragment,
   PairClient,
-  type PairClientState,
-  type PairOutcome,
-} from '@shared/remote-pair-client';
-import {
   DeviceClient,
-  type DeviceClientState,
-  type RoomInfo,
-} from '@shared/remote-device-client';
-import {
   readUiContainer,
   uiBytesMatch,
   unpackUiBundle,
+  LOADER_API_VERSION,
+  type RemoteCrypto,
+  type RemoteCryptoKey,
+  type PairClientState,
+  type PairOutcome,
+  type DeviceClientState,
+  type RoomInfo,
   type RemoteGunzip,
   type RemoteUiFiles,
-} from '@shared/remote-ui-container';
-import type { PhoneSocketFactory } from '@shared/remote-phone-link';
-import {
-  LOADER_API_VERSION,
+  type PhoneSocketFactory,
   type Unsubscribe,
   type WingmanLoaderApi,
-} from '../remote/loader-api';
+} from '@sqowe/remote-protocol';
 import type { LoaderStore, StoredPairing } from './storage';
 import { LOADER_VERSION } from './version';
 import type { LoaderView, Screen } from './view';

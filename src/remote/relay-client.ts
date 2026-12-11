@@ -30,7 +30,7 @@ import {
   decodeRelayEnvelope,
   encodeRelayEnvelope,
   type RelayEnvelope,
-} from '../shared/remote-envelope';
+} from '@sqowe/remote-protocol';
 
 /** Why a connection ended. */
 export type RelayCloseReason =

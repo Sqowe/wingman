@@ -15,7 +15,7 @@
  * store in memory.
  */
 
-import type { RemoteCryptoKey } from '@shared/remote-crypto';
+import type { RemoteCryptoKey } from '@sqowe/remote-protocol';
 
 /** The phone's pairing with its computer. */
 export interface StoredPairing {

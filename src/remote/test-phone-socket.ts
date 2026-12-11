@@ -11,7 +11,7 @@
  */
 
 import { WebSocket } from 'ws';
-import type { PhoneSocket, PhoneSocketFactory } from '../shared/remote-phone-link';
+import type { PhoneSocket, PhoneSocketFactory } from '@sqowe/remote-protocol';
 
 /** A factory that remembers its sockets, so that a test can close them all. */
 export interface TestPhoneSockets {

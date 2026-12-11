@@ -7,8 +7,11 @@
  * a string (`loader.css?inline`) and is added as a `blob:` URL.
  */
 
-import type { PairClientState } from '@shared/remote-pair-client';
-import { isValidDeviceName, REMOTE_MAX_DEVICE_NAME_CHARS } from '@shared/remote-messages';
+import {
+  isValidDeviceName,
+  REMOTE_MAX_DEVICE_NAME_CHARS,
+  type PairClientState,
+} from '@sqowe/remote-protocol';
 import { startScanner, type Scanner } from './scanner';
 
 /** A screen of the loader. */

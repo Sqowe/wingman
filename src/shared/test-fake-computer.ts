@@ -26,31 +26,28 @@ import {
   randomBytes,
   sealFrame,
   utf8,
-  type RemoteCrypto,
-  type RemoteCryptoKey,
-} from './remote-crypto';
-import {
   buildHandshakeChallenge,
   createHandshakeNonce,
   decodeNonce,
   deriveHandshakeSessionKey,
   isOpenHandshakeFrame,
-} from './remote-handshake';
-import {
   parseRemoteHandshakeMessage,
   parseRemotePairHandshakeMessage,
   parseRemotePairMessage,
-  type RemotePairMessage,
-} from './remote-messages';
-import {
   PAIR_DIRECTION_HOST,
   PAIR_DIRECTION_PAGE,
   buildPairChallenge,
   pairIdFromSecret,
-} from './remote-pairing';
-import { messageToPlaintexts } from './remote-parts';
-import { RELAY_PAIR_PATH, decodeRelayEnvelope, encodeRelayEnvelope } from './remote-envelope';
-import type { PhoneSocketFactory, PhoneSocketHandlers } from './remote-phone-link';
+  messageToPlaintexts,
+  RELAY_PAIR_PATH,
+  decodeRelayEnvelope,
+  encodeRelayEnvelope,
+  type RemoteCrypto,
+  type RemoteCryptoKey,
+  type RemotePairMessage,
+  type PhoneSocketFactory,
+  type PhoneSocketHandlers,
+} from '@sqowe/remote-protocol';
 
 /** The UI a fake computer sends, as the host's provider makes it. */
 export interface FakeUi {

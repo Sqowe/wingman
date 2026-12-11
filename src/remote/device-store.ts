@@ -54,7 +54,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { StoreLock } from './store-lock';
-import { isValidDeviceName } from '../shared/remote-messages';
+import { isValidDeviceName } from '@sqowe/remote-protocol';
 
 /** How many bytes a device key is. */
 export const REMOTE_DEVICE_KEY_BYTES = 32;

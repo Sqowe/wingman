@@ -7,9 +7,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RoomInfo } from '@shared/remote-device-client';
-import { base64UrlEncode } from '@shared/remote-crypto';
-import type { WingmanLoaderApi } from './loader-api';
+import { base64UrlEncode, type RoomInfo, type WingmanLoaderApi } from '@sqowe/remote-protocol';
 import {
   PUSH_ANSWER_WAIT_MS,
   PUSH_RETRY_BASE_MS,

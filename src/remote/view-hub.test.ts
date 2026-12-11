@@ -20,12 +20,17 @@ import {
   type ViewHubOptions,
 } from './view-hub';
 import type { DeviceStore } from './device-store';
-import { base64Decode, base64Encode, utf8, type RemoteCrypto } from '../shared/remote-crypto';
-import { isOpenHandshakeFrame } from '../shared/remote-handshake';
+import {
+  base64Decode,
+  base64Encode,
+  utf8,
+  isOpenHandshakeFrame,
+  sizeOfJson,
+  type RemoteCrypto,
+  type RemoteInnerMessage,
+} from '@sqowe/remote-protocol';
 import { transcriptForPhone, eventForPhone } from '../shared/remote-allow-list';
-import { sizeOfJson } from '../shared/json-size';
 import type { HostMessage } from '../shared/messages';
-import type { RemoteInnerMessage } from '../shared/remote-messages';
 import type { DeviceSessionOptions } from './device-session';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;

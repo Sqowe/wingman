@@ -24,7 +24,7 @@ import { promptForTrust, registerTrustCommands } from './trust/trust-commands';
 import { RemoteManager } from './remote/remote-manager';
 import { readRemoteSettings } from './remote/settings-host';
 import { RemoteUiBundleProvider } from './remote/ui-bundle';
-import type { RemoteCrypto } from './shared/remote-crypto';
+import type { RemoteCrypto } from '@sqowe/remote-protocol';
 import { setRemoteRelayToken, startRemoteControl, stopRemoteControl, pairPhone, manageRemoteDevices } from './commands/remote';
 import type { DialogStyle } from './ui-protocol/bridge';
 import type { PiStatus } from './shared/messages';

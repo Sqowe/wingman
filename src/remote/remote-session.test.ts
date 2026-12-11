@@ -21,7 +21,7 @@ import {
 } from './remote-session';
 import type { RelayClient, RelayClientEvents, RelayClientOptions } from './relay-client';
 import { RelayClient as RealRelayClient } from './relay-client';
-import { encodeRelayEnvelope, RELAY_REVISION } from '../shared/remote-envelope';
+import { encodeRelayEnvelope, RELAY_REVISION } from '@sqowe/remote-protocol';
 
 const TOKEN = 'relay-token-for-tests';
 const MACHINE = 'machine-1';

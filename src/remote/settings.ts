@@ -18,7 +18,7 @@
  * something that disables the feature.
  */
 
-import { RELAY_HOST_PATH, RELAY_MAX_ID_CHARS } from '../shared/remote-envelope';
+import { RELAY_HOST_PATH, RELAY_MAX_ID_CHARS } from '@sqowe/remote-protocol';
 import { REMOTE_DEFAULT_TOOL_OUTPUT_LIMIT } from '../shared/remote-allow-list';
 
 export { REMOTE_DEFAULT_TOOL_OUTPUT_LIMIT };

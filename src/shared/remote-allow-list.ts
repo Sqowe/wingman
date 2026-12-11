@@ -35,7 +35,7 @@
 
 import type { HostMessage } from './messages';
 import { MAX_EDITOR_ANSWER_CHARS, MAX_PROMPT_BYTES } from './limits';
-import { sizeOfJson } from './json-size';
+import { sizeOfJson } from '@sqowe/remote-protocol';
 
 /**
  * The host messages a phone may receive.

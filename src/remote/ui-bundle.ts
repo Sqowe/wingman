@@ -34,8 +34,7 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { sha256Hex, type RemoteCrypto } from '../shared/remote-crypto';
-import { packUiContainer } from '../shared/remote-ui-container';
+import { sha256Hex, packUiContainer, type RemoteCrypto } from '@sqowe/remote-protocol';
 import type { RemoteUiBundle, RemoteUiProvider } from './device-session';
 
 /**

@@ -18,13 +18,14 @@ import {
   base64UrlEncode,
   importDeviceKey,
   sha256Hex,
+  packUiContainer,
   type RemoteCrypto,
-} from '@shared/remote-crypto';
-import { packUiContainer, type RemoteUiFiles } from '@shared/remote-ui-container';
+  type RemoteUiFiles,
+  type WingmanLoaderApi,
+} from '@sqowe/remote-protocol';
 import { LoaderApp, parsePairingLink, pairingProblem } from './loader-app';
 import { MemoryStore } from './storage';
 import type { Screen } from './view';
-import type { WingmanLoaderApi } from '../remote/loader-api';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;
 const DEVICE = 'device-1';

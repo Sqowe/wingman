@@ -28,11 +28,12 @@ import {
   openFrame,
   sealFrame,
   utf8,
+  deriveHandshakeSessionKey,
+  parseRemoteHandshakeMessage,
   type RemoteCrypto,
   type RemoteCryptoKey,
-} from '../shared/remote-crypto';
-import { deriveHandshakeSessionKey } from '../shared/remote-handshake';
-import { parseRemoteHandshakeMessage, type RemoteInnerMessage } from '../shared/remote-messages';
+  type RemoteInnerMessage,
+} from '@sqowe/remote-protocol';
 
 const crypto: RemoteCrypto = webcrypto as unknown as RemoteCrypto;
 const DEVICE = 'device-1';

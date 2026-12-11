@@ -28,16 +28,19 @@ import type { AgentController } from '../agent/controller';
 import type { UiDialogMessage } from '../shared/messages';
 import { MAX_DIALOG_ANSWER_CHARS, MAX_EDITOR_ANSWER_CHARS, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES } from '../shared/limits';
 import { DialogBroker, SETTLED_NOTE_CHARS } from '../ui-protocol/dialog-broker';
-import { sizeOfJson } from '../shared/json-size';
-import { REMOTE_PART_BYTES } from '../shared/remote-messages';
-import { RELAY_MAX_FRAME_BYTES } from '../shared/remote-envelope';
+import {
+  sizeOfJson,
+  REMOTE_PART_BYTES,
+  RELAY_MAX_FRAME_BYTES,
+  base64Encode,
+  type RemoteCrypto,
+  type RemoteInnerMessage,
+} from '@sqowe/remote-protocol';
 import { webcrypto } from 'node:crypto';
 import { ViewHub, type PhoneSession } from '../remote/view-hub';
 import type { DeviceStore } from '../remote/device-store';
 import type { DeviceSessionOptions } from '../remote/device-session';
-import { base64Encode, type RemoteCrypto } from '../shared/remote-crypto';
 import type { HostMessage } from '../shared/messages';
-import type { RemoteInnerMessage } from '../shared/remote-messages';
 
 /**
  * A phone's session, without a socket.

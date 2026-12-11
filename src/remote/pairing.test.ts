@@ -29,27 +29,22 @@ import {
   pairAad,
   sealFrame,
   utf8,
-  type RemoteCrypto,
-} from '../shared/remote-crypto';
-import {
   buildPairInit,
   PAIR_DIRECTION_HOST,
   PAIR_DIRECTION_PAGE,
   pairIdFromSecret,
   parsePairingFragment,
-} from '../shared/remote-pairing';
-import { decodeNonce, isOpenHandshakeFrame } from '../shared/remote-handshake';
-import {
+  decodeNonce,
+  isOpenHandshakeFrame,
   parseRemotePairHandshakeMessage,
   parseRemotePairMessage,
-  type RemotePairMessage,
-} from '../shared/remote-messages';
-import {
   RELAY_REVISION,
   decodeRelayEnvelope,
   encodeRelayEnvelope,
+  type RemoteCrypto,
+  type RemotePairMessage,
   type RelayEnvelope,
-} from '../shared/remote-envelope';
+} from '@sqowe/remote-protocol';
 import type { PairingCodeMessage } from '../shared/messages';
 import jsQR from 'jsqr';
 

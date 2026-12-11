@@ -7,6 +7,7 @@ tsconfig.json
 tsconfig.test.json
 vitest.config.ts
 esbuild.mjs
+.npmrc
 .eslintrc*
 .prettierrc*
 .vscode-test.mjs

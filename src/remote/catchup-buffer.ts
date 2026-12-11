@@ -76,7 +76,7 @@
  * See `docs/design/remote-control.md` §6.3.
  */
 
-import { sizeOfJson, sizeOfStringBody } from '../shared/json-size';
+import { sizeOfJson, sizeOfStringBody } from '@sqowe/remote-protocol';
 import { isPhoneUpdate } from '../shared/remote-allow-list';
 
 /** One buffered event. */

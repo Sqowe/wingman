@@ -5,7 +5,7 @@
  * (`vite.config.remote.ts`), so the React app runs unchanged and the VS Code
  * bundle carries none of it (design doc §8). The channel is the loader's: it
  * holds the key and the sessions, and publishes `window.wingmanLoader`
- * before this code runs (`loader-api.ts`).
+ * before this code runs (`loader-api` of `@sqowe/remote-protocol`).
  *
  * ## The allow-list is applied here
  *
@@ -35,7 +35,7 @@ import {
   phoneMessage,
 } from '@shared/remote-allow-list';
 import { useChatStore } from '../store';
-import { loaderApi, type WingmanLoaderApi } from './loader-api';
+import { loaderApi, type WingmanLoaderApi } from '@sqowe/remote-protocol';
 
 /** The most messages of the open room kept for an app that is not listening yet. */
 const MAX_WAITING = 10_000;

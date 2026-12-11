@@ -6,9 +6,12 @@
  */
 
 import css from './loader.css?inline';
-import { relayWebSocketBase, type PhoneSocketFactory } from '@shared/remote-phone-link';
-import type { RemoteCrypto } from '@shared/remote-crypto';
-import { LOADER_API_GLOBAL } from '../remote/loader-api';
+import {
+  relayWebSocketBase,
+  LOADER_API_GLOBAL,
+  type PhoneSocketFactory,
+  type RemoteCrypto,
+} from '@sqowe/remote-protocol';
 import { LoaderApp } from './loader-app';
 import { IndexedDbStore } from './storage';
 import { DomView, showFramed, showUnsupported } from './view';

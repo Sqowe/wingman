@@ -54,10 +54,6 @@ import {
   pairAad,
   sealFrame,
   utf8,
-  type RemoteCrypto,
-  type RemoteCryptoKey,
-} from '../shared/remote-crypto';
-import {
   buildPairChallenge,
   createPairSecret,
   pairIdFromSecret,
@@ -66,13 +62,14 @@ import {
   REMOTE_PAIR_LIFETIME_MS,
   PAIR_DIRECTION_HOST,
   PAIR_DIRECTION_PAGE,
-} from '../shared/remote-pairing';
-import { decodeNonce, isOpenHandshakeFrame } from '../shared/remote-handshake';
-import {
+  decodeNonce,
+  isOpenHandshakeFrame,
   parseRemotePairHandshakeMessage,
   parseRemotePairMessage,
+  type RemoteCrypto,
+  type RemoteCryptoKey,
   type RemotePairMessage,
-} from '../shared/remote-messages';
+} from '@sqowe/remote-protocol';
 import type { PairingCodeMessage, PairingCodeStatus } from '../shared/messages';
 import type { DeviceStore } from './device-store';
 import { qrMatrix } from './qr';
