@@ -14,6 +14,7 @@ import {
   LOADER_API_GLOBAL,
   base64UrlEncode,
   type DeviceClientState,
+  type LoaderMachine,
   type RoomInfo,
   type WingmanLoaderApi,
 } from '@sqowe/remote-protocol';
@@ -23,8 +24,16 @@ vi.mock('../App', () => ({ default: () => <div data-testid="chat">the chat</div>
 
 type HostListener = (room: string, messages: readonly Record<string, unknown>[]) => void;
 
-function fakeLoader(options: { open?: string; rooms: RoomInfo[]; connection?: DeviceClientState }) {
+function fakeLoader(options: {
+  open?: string;
+  rooms: RoomInfo[];
+  connection?: DeviceClientState;
+  /** The computers a loader of version 2 is paired with; without them, a loader of version 1. */
+  machines?: LoaderMachine[];
+}) {
   let rooms = options.rooms;
+  let machines = options.machines;
+  const machineListeners = new Set<(machines: readonly LoaderMachine[]) => void>();
   let connection: DeviceClientState = options.connection ?? { kind: 'online' };
   const roomListeners = new Set<(rooms: readonly RoomInfo[]) => void>();
   const stateListeners = new Set<(state: DeviceClientState) => void>();
@@ -62,9 +71,25 @@ function fakeLoader(options: { open?: string; rooms: RoomInfo[]; connection?: De
       return true;
     }),
     forget: vi.fn(async () => undefined),
+    ...(machines
+      ? {
+          apiVersion: 2,
+          loaderVersion: '2',
+          machines: () => machines ?? [],
+          onMachines: (listener: (machines: readonly LoaderMachine[]) => void) => {
+            machineListeners.add(listener);
+            return () => machineListeners.delete(listener);
+          },
+          openMachine: vi.fn(),
+        }
+      : {}),
   };
   return {
     api,
+    setMachines: (next: LoaderMachine[]) => {
+      machines = next;
+      for (const listener of machineListeners) listener(next);
+    },
     setRooms: (next: RoomInfo[]) => {
       rooms = next;
       for (const listener of roomListeners) listener(next);
@@ -225,6 +250,68 @@ describe("the phone's frame", () => {
     render(<RemoteApp />);
 
     expect(screen.getByText(/runs inside the Wingman page/)).toBeTruthy();
+  });
+});
+
+describe('the other computers — a loader of version 2', () => {
+  /** A computer as loader 2 lists it. */
+  function machine(id: string, over: Partial<LoaderMachine> = {}): LoaderMachine {
+    return { machine: id, connection: 'online', rooms: 1, waiting: 0, open: false, ...over };
+  }
+
+  const THIS = machine('m-this', { appName: 'Sqowe Wingman', computerName: 'MacBook', open: true });
+
+  it('offers the other computer by its names, and opens the list of computers', async () => {
+    const loader = await renderPhone({
+      rooms: [ready('r1', 'one')],
+      machines: [THIS, machine('m-pilot', { appName: 'Sqowe Pilot', computerName: 'MacBook' })],
+    });
+
+    const item = screen.getByText('Other computers').closest('button') as HTMLButtonElement;
+    expect(item.textContent).toContain('Sqowe Pilot — MacBook');
+    fireEvent.click(item);
+    expect(loader.api.openMachine).toHaveBeenCalledWith(undefined);
+  });
+
+  it('names a pairing made before the names as Wingman, and counts several computers', async () => {
+    const loader = await renderPhone({
+      rooms: [ready('r1', 'one')],
+      machines: [THIS, machine('m-old')],
+    });
+    expect(screen.getByText('Sqowe Wingman')).toBeTruthy();
+
+    act(() => loader.setMachines([THIS, machine('m-old'), machine('m-pilot', { appName: 'Sqowe Pilot' })]));
+    expect(screen.getByText('2 paired')).toBeTruthy();
+  });
+
+  it('shows the questions waiting on the other computers — in the list and on the bar', async () => {
+    const loader = await renderPhone({
+      open: 'r1',
+      rooms: [ready('r1', 'one'), ready('r2', 'two')],
+      machines: [THIS, machine('m-pilot', { appName: 'Sqowe Pilot', waiting: 2 })],
+    });
+    expect(screen.getByLabelText('2 questions on other computers')).toBeTruthy();
+
+    act(() => loader.deliver('r2', [{ type: 'uiDialog', id: 'q1' }]));
+    expect(screen.getByLabelText('3 questions in other windows and on other computers')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Windows' }));
+    const item = screen.getByText('Other computers').closest('button') as HTMLButtonElement;
+    expect(item.querySelector('[aria-label="2 questions on other computers"]')).toBeTruthy();
+
+    // The other computer's question was answered.
+    act(() => loader.setMachines([THIS, machine('m-pilot', { appName: 'Sqowe Pilot' })]));
+    expect(screen.queryByLabelText(/on other computers/)).toBeNull();
+  });
+
+  it('offers nothing when this is the only computer', async () => {
+    await renderPhone({ rooms: [ready('r1', 'one')], machines: [THIS] });
+    expect(screen.queryByText('Other computers')).toBeNull();
+  });
+
+  it('offers nothing to a loader of version 1', async () => {
+    await renderPhone({ rooms: [ready('r1', 'one')] });
+    expect(screen.queryByText('Other computers')).toBeNull();
   });
 });
 

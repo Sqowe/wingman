@@ -38,7 +38,7 @@ import { REMOTE_SELF_HOSTING_URL } from './guide';
 import type { RemoteSettings } from './settings';
 import { readRemoteSettings } from './settings-host';
 import { ViewHub, type RemoteHostBridge } from './view-hub';
-import { WINGMAN_PUSH_WORDING } from './kit-options';
+import { WINGMAN_PAIRING_APP_NAME, WINGMAN_PUSH_WORDING, wingmanComputerName } from './kit-options';
 import type { PairingCodeMessage } from '../shared/messages';
 import { webcrypto } from 'node:crypto';
 import type { RemoteCrypto } from '@sqowe/remote-protocol';
@@ -586,6 +586,9 @@ export class RemoteManager implements vscode.Disposable {
       store: this._push,
       sender: this._options.pushSender ?? new PushSender({ log: (line) => this._options.log?.(line) }),
       room: session.roomId,
+      // The link names the machine as well as the room: a phone paired with
+      // several computers must open this one (adoption document §4).
+      machine: this.machineId,
       roomName: () => this._roomName(),
       relayBase: relayUrl,
       wording: WINGMAN_PUSH_WORDING,
@@ -627,9 +630,14 @@ export class RemoteManager implements vscode.Disposable {
     this._hub.toolOutputLimit = this._intent?.toolOutputLimit ?? settings.toolOutputLimit;
     // The provider posts to the phones through the hub.
     this._options.bridge?.setPhoneChannel(this._hub);
+    const computerName = wingmanComputerName();
     this._pairing = new PairingManager({
       crypto: webcrypto as unknown as RemoteCrypto,
       machine: this.machineId,
+      // What the phone shows for this pairing — "Sqowe Wingman — MacBook" —
+      // among the computers it is paired with (adoption document §4).
+      appName: WINGMAN_PAIRING_APP_NAME,
+      ...(computerName !== undefined ? { computerName } : {}),
       relayUrl,
       store: this._devices,
       // The same path as every other announcement: a pairing's list has

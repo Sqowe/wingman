@@ -123,6 +123,28 @@ class FakeSession implements PhoneSession {
 
   /** Whether the session was reset — the cards that waited went with it. */
   public resetCalled = false;
+
+  /**
+   * The numbers of waiting questions the hub's word made the session read —
+   * one for every time it said the number may have changed.
+   */
+  public readonly questionCounts: Array<number | undefined> = [];
+  /** Whether the next word about the questions fails. */
+  public failQuestions = false;
+
+  public async questionsChanged(): Promise<boolean> {
+    if (this.failQuestions) {
+      this.failQuestions = false;
+      throw new Error('the count broke');
+    }
+    this.questionCounts.push(this._options.waitingQuestions?.());
+    return true;
+  }
+
+  /** The number of waiting questions the session would send now — none without the app's count. */
+  public waiting(): number | undefined {
+    return this._options.waitingQuestions?.();
+  }
 }
 
 /** The store — the hub only asks it for a phone's key. */
@@ -2007,5 +2029,105 @@ describe('ViewHub — push', () => {
     events(sessions.get('device-1')!).onHandshake?.();
     expect(hub.anyPhoneVisible).toBe(false);
     hub.dispose();
+  });
+});
+
+describe('ViewHub — the questions waiting, for the phones', () => {
+  /** A bridge that counts the window's questions and says when the number changes. */
+  function questionsBridge(count: () => number): {
+    bridge: ViewHubOptions['bridge'];
+    fire: () => void;
+    listeners: () => number;
+  } {
+    const listeners = new Set<() => void>();
+    return {
+      bridge: makeBridge({
+        waitingQuestions: count,
+        onQuestionsChanged: (listener) => {
+          listeners.add(listener);
+          return { dispose: () => listeners.delete(listener) };
+        },
+      }),
+      fire: () => {
+        for (const listener of [...listeners]) listener();
+      },
+      listeners: () => listeners.size,
+    };
+  }
+
+  it("gives every session the window's count, read when the session asks", async () => {
+    let count = 2;
+    const { bridge } = questionsBridge(() => count);
+    const { sessions, connect } = makeHub({ bridge });
+    await connect('device-1');
+    const session = sessions.get('device-1')!;
+    expect(session.waiting()).toBe(2);
+    count = 3;
+    expect(session.waiting()).toBe(3);
+  });
+
+  it('gives a session no count when the provider cannot say', async () => {
+    const { sessions, connect } = makeHub();
+    await connect('device-1');
+    const options = (sessions.get('device-1') as unknown as { _options: DeviceSessionOptions })._options;
+    expect('waitingQuestions' in options).toBe(false);
+  });
+
+  it('tells every phone that the number may have changed — not a revoked one, nor one without a session', async () => {
+    let count = 1;
+    const { bridge, fire } = questionsBridge(() => count);
+    const { hub, sessions, connect } = makeHub({ bridge });
+    await connect('device-1');
+    await connect('device-2');
+    const one = sessions.get('device-1')!;
+    const two = sessions.get('device-2')!;
+
+    fire();
+    expect(one.questionCounts).toEqual([1]);
+    expect(two.questionCounts).toEqual([1]);
+
+    // The second phone is being revoked: the room is not its any more.
+    let release: (() => void) | undefined;
+    two.gate = new Promise<void>((resolve) => {
+      release = () => resolve();
+    });
+    const revoking = hub.revoke('device-2');
+    await sleep(0);
+    count = 2;
+    fire();
+    expect(one.questionCounts).toEqual([1, 2]);
+    expect(two.questionCounts).toEqual([1]);
+    release?.();
+    await revoking;
+
+    // A session that has not been established carries nothing.
+    one.established = false;
+    fire();
+    expect(one.questionCounts).toEqual([1, 2]);
+  });
+
+  it('goes on when one session cannot tell its phone', async () => {
+    const lines: string[] = [];
+    const { bridge, fire } = questionsBridge(() => 4);
+    const { sessions, connect } = makeHub({ bridge, log: (line) => lines.push(line) });
+    await connect('device-1');
+    await connect('device-2');
+    sessions.get('device-1')!.failQuestions = true;
+    fire();
+    await sleep(0);
+    expect(sessions.get('device-2')!.questionCounts).toEqual([4]);
+    expect(lines.join('\n')).toMatch(/not sent to device-1: Error: the count broke/);
+  });
+
+  it('stops listening when it is disposed', async () => {
+    const { bridge, fire, listeners } = questionsBridge(() => 1);
+    const { hub, sessions, connect } = makeHub({ bridge });
+    await connect('device-1');
+    const session = sessions.get('device-1')!;
+    expect(listeners()).toBe(1);
+    hub.dispose();
+    expect(listeners()).toBe(0);
+    fire();
+    expect(session.questionCounts).toEqual([]);
   });
 });

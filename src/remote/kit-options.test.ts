@@ -6,9 +6,16 @@
  * showed before the kit, and Wingman's question messages are the cards.
  */
 
+import { hostname } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { buildPushNotice, vapidSubject } from '@sqowe/remote-protocol/host';
-import { WINGMAN_APP_NAME, WINGMAN_PUSH_WORDING, wingmanQuestionCards } from './kit-options';
+import {
+  WINGMAN_APP_NAME,
+  WINGMAN_PAIRING_APP_NAME,
+  WINGMAN_PUSH_WORDING,
+  wingmanComputerName,
+  wingmanQuestionCards,
+} from './kit-options';
 
 /** The notification a push carries, as the phone's service worker reads it. */
 function notificationOf(kind: 'question' | 'finished', roomName?: string): Record<string, unknown> {
@@ -82,5 +89,37 @@ describe("Wingman's question cards", () => {
     expect(wingmanQuestionCards(null)).toBeUndefined();
     expect(wingmanQuestionCards('uiDialog')).toBeUndefined();
     expect(wingmanQuestionCards(undefined)).toBeUndefined();
+  });
+});
+
+describe("Wingman's names in a pairing", () => {
+  it('names the app as the phone already names a pairing made before the names', () => {
+    expect(WINGMAN_PAIRING_APP_NAME).toBe('Sqowe Wingman');
+  });
+
+  it("names the computer by its network name, without the domain", () => {
+    expect(wingmanComputerName(() => 'Mikhails-MacBook-Pro.local')).toBe('Mikhails-MacBook-Pro');
+    expect(wingmanComputerName(() => 'build-box.office.example.com')).toBe('build-box');
+    expect(wingmanComputerName(() => 'DESKTOP-ABC123')).toBe('DESKTOP-ABC123');
+    expect(wingmanComputerName(() => '  laptop  ')).toBe('laptop');
+  });
+
+  it('keeps an address whole — its first part alone would be a number', () => {
+    expect(wingmanComputerName(() => '192.168.1.20')).toBe('192.168.1.20');
+  });
+
+  it('gives no name when the computer has none', () => {
+    expect(wingmanComputerName(() => '')).toBeUndefined();
+    expect(wingmanComputerName(() => '   ')).toBeUndefined();
+    expect(wingmanComputerName(() => '.local')).toBeUndefined();
+    expect(
+      wingmanComputerName(() => {
+        throw new Error('no host name');
+      }),
+    ).toBeUndefined();
+  });
+
+  it("asks the computer for its name when it is not given one", () => {
+    expect(wingmanComputerName()).toBe(wingmanComputerName(hostname));
   });
 });

@@ -1167,6 +1167,9 @@ describe('PushController — the computer\'s answer takes back a stale word', ()
   });
 });
 
+/** A loader before version 2: one computer, the page's own registration. */
+const LOADER_1 = { apiVersion: 1 } as WingmanLoaderApi;
+
 describe('browserPushPlatform', () => {
   it('detects service-worker push', () => {
     vi.stubGlobal('Notification', function () {});
@@ -1200,7 +1203,7 @@ describe('browserPushPlatform', () => {
       serviceWorker: { ready: Promise.resolve({ pushManager: manager }) },
     });
     vi.stubGlobal('pushManager', undefined);
-    await expect(browserPushPlatform.pushManager()).resolves.toBe(manager);
+    await expect(browserPushPlatform.pushManager(LOADER_1)).resolves.toBe(manager);
   });
 
   it('falls back to declarative page push when the service worker fails', async () => {
@@ -1209,7 +1212,7 @@ describe('browserPushPlatform', () => {
       serviceWorker: { ready: Promise.reject(new Error('no worker')) },
     });
     vi.stubGlobal('pushManager', manager);
-    await expect(browserPushPlatform.pushManager()).resolves.toBe(manager);
+    await expect(browserPushPlatform.pushManager(LOADER_1)).resolves.toBe(manager);
   });
 
   it('falls back to declarative page push when the service worker takes too long', async () => {
@@ -1220,12 +1223,167 @@ describe('browserPushPlatform', () => {
         serviceWorker: { ready: new Promise(() => undefined) },
       });
       vi.stubGlobal('pushManager', manager);
-      const finding = browserPushPlatform.pushManager();
+      const finding = browserPushPlatform.pushManager(LOADER_1);
       await vi.advanceTimersByTimeAsync(10_000);
       await expect(finding).resolves.toBe(manager);
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("browserPushPlatform — a loader of version 2: this computer's own registration", () => {
+  /** A service worker as the registration holds it, whose state the test moves on. */
+  function fakeWorker(state = 'installing') {
+    const listeners = new Set<() => void>();
+    return {
+      state,
+      addEventListener: (_type: 'statechange', listener: () => void) => listeners.add(listener),
+      removeEventListener: (_type: 'statechange', listener: () => void) => listeners.delete(listener),
+      listeners: () => listeners.size,
+      moveTo(next: string, registration?: { active: unknown }) {
+        this.state = next;
+        // The registration's active worker is set as the worker starts activating.
+        if (registration && (next === 'activating' || next === 'activated')) registration.active = this;
+        for (const listener of [...listeners]) listener();
+      },
+    };
+  }
+
+  /** A registration as the browser makes it — the push manager is the test's. */
+  function registration(over: Record<string, unknown> = {}) {
+    const pushManager = { getSubscription: async () => null, subscribe: async () => ({}) };
+    return { scope: 'https://relay.example.com/m/machine-1/', pushManager, active: null, installing: null, waiting: null, ...over };
+  }
+
+  /** A loader of version 2 that hands over this registration. */
+  function loader2(ask: () => Promise<unknown>): WingmanLoaderApi {
+    return { apiVersion: 2, pushRegistration: ask } as unknown as WingmanLoaderApi;
+  }
+
+  /** The page's own push managers — the ones loader 2's computers must not share. */
+  function stubPagePush(): void {
+    vi.stubGlobal('navigator', {
+      serviceWorker: { ready: Promise.resolve({ pushManager: { page: 'worker' } }) },
+    });
+    vi.stubGlobal('pushManager', { page: 'declarative' });
+  }
+
+  it("uses the registration's push manager when its worker is running — not the page's", async () => {
+    stubPagePush();
+    const running = registration({ active: {} });
+    await expect(browserPushPlatform.pushManager(loader2(async () => running))).resolves.toBe(
+      running.pushManager,
+    );
+  });
+
+  it('waits for a new worker to start before it is used', async () => {
+    stubPagePush();
+    const worker = fakeWorker('installing');
+    const fresh = registration({ installing: worker });
+    let found: unknown = 'not yet';
+    void browserPushPlatform.pushManager(loader2(async () => fresh)).then((manager) => {
+      found = manager;
+    });
+    await settle();
+    expect(found).toBe('not yet');
+    worker.moveTo('installed', fresh);
+    await settle();
+    expect(found).toBe('not yet');
+    worker.moveTo('activating', fresh);
+    await settle();
+    expect(found).toBe(fresh.pushManager);
+    expect(worker.listeners()).toBe(0);
+  });
+
+  it('waits for a worker that is waiting too', async () => {
+    const worker = fakeWorker('installed');
+    const waiting = registration({ waiting: worker });
+    const finding = browserPushPlatform.pushManager(loader2(async () => waiting));
+    worker.moveTo('activated', waiting);
+    await expect(finding).resolves.toBe(waiting.pushManager);
+  });
+
+  it('gives up on a worker that failed', async () => {
+    const worker = fakeWorker('installing');
+    const failing = registration({ installing: worker });
+    const finding = browserPushPlatform.pushManager(loader2(async () => failing));
+    await settle();
+    expect(worker.listeners()).toBe(1);
+    worker.moveTo('redundant');
+    await expect(finding).resolves.toBeUndefined();
+    expect(worker.listeners()).toBe(0);
+    // One that failed before it was handed over is not waited for.
+    await expect(
+      browserPushPlatform.pushManager(loader2(async () => registration({ installing: fakeWorker('redundant') }))),
+    ).resolves.toBeUndefined();
+  });
+
+  it('gives up on a registration that has no worker at all', async () => {
+    await expect(browserPushPlatform.pushManager(loader2(async () => registration()))).resolves.toBeUndefined();
+  });
+
+  it('takes a registration that does not say how its worker stands at its word', async () => {
+    const bare: Partial<ReturnType<typeof registration>> = registration();
+    delete bare.active;
+    await expect(browserPushPlatform.pushManager(loader2(async () => bare))).resolves.toBe(bare.pushManager);
+  });
+
+  it("does not fall back to the page's push managers when the loader has no registration", async () => {
+    stubPagePush();
+    await expect(browserPushPlatform.pushManager(loader2(async () => undefined))).resolves.toBeUndefined();
+    await expect(
+      browserPushPlatform.pushManager(loader2(() => Promise.reject(new Error('not registered')))),
+    ).resolves.toBeUndefined();
+  });
+
+  it('gives up when the registration or its worker takes too long', async () => {
+    vi.useFakeTimers();
+    try {
+      const never = browserPushPlatform.pushManager(loader2(() => new Promise(() => undefined)));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(never).resolves.toBeUndefined();
+
+      const worker = fakeWorker('installing');
+      const stuck = browserPushPlatform.pushManager(
+        loader2(async () => registration({ installing: worker })),
+      );
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(worker.listeners()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(stuck).resolves.toBeUndefined();
+      expect(worker.listeners()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never uses the page's push managers for a loader of version 2, even one that offers no registration", async () => {
+    stubPagePush();
+    const bare = { apiVersion: 2 } as WingmanLoaderApi;
+    await expect(browserPushPlatform.pushManager(bare)).resolves.toBeUndefined();
+    const later = { apiVersion: 3 } as WingmanLoaderApi;
+    await expect(browserPushPlatform.pushManager(later)).resolves.toBeUndefined();
+  });
+});
+
+describe('PushController — the push manager', () => {
+  it('is asked for with the loader that started the page', async () => {
+    const asked: WingmanLoaderApi[] = [];
+    const browser = fakeBrowser();
+    const manager = browser.manager;
+    const platform: PushPlatform = {
+      ...browser.platform,
+      pushManager: async (loader) => {
+        asked.push(loader);
+        return manager;
+      },
+    };
+    const loader = fakeLoader();
+    controller = new PushController(loader.api, platform);
+    controller.start();
+    await settle();
+    expect(asked).toEqual([loader.api]);
   });
 });
 

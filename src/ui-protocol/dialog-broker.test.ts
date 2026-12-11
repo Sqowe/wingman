@@ -429,3 +429,82 @@ describe('DialogBroker — the opened questions, for push', () => {
     expect(lines.join('\n')).toMatch(/push broke/);
   });
 });
+
+describe('DialogBroker — how many questions are open, for the phones', () => {
+  /** The sizes the listener was told, as the broker had them at the time. */
+  function listen(broker: DialogBroker): { sizes: number[]; stop: () => void } {
+    const sizes: number[] = [];
+    const stop = broker.onSizeChanged(() => sizes.push(broker.size));
+    return { sizes, stop };
+  }
+
+  it('tells of a question opened and of one answered', () => {
+    const broker = new DialogBroker();
+    const { sizes } = listen(broker);
+    void broker.open(card('q1'));
+    void broker.open(card('q2'));
+    broker.settle('q1', { value: 'a' }, { place: 'panel' });
+    expect(sizes).toEqual([1, 2, 1]);
+  });
+
+  it('tells of a question that timed out, and of every question ended at once', () => {
+    const broker = new DialogBroker();
+    void broker.open(card('q1'));
+    void broker.open(card('q2'));
+    void broker.open(card('q3'));
+    const { sizes } = listen(broker);
+    broker.expire('q1');
+    broker.endAll('agentStopped');
+    expect(sizes).toEqual([2, 1, 0]);
+  });
+
+  it('tells of the earlier question a repeated id ends, and of the new one', () => {
+    const broker = new DialogBroker();
+    void broker.open(card('q1'));
+    const { sizes } = listen(broker);
+    void broker.open(card('q1'));
+    expect(sizes).toEqual([0, 1]);
+  });
+
+  it('is told once the question is over — after its places are taken back', () => {
+    const broker = new DialogBroker();
+    void broker.open(card('q1'));
+    const order: string[] = [];
+    broker.attach('q1', 'panel', { withdraw: () => order.push('withdrawn') });
+    broker.onSizeChanged(() => order.push(`size ${broker.size}`));
+    broker.settle('q1', { value: 'a' }, { place: 'phone', deviceId: 'd1' });
+    expect(order).toEqual(['withdrawn', 'size 0']);
+  });
+
+  it('says nothing for an answer that changes nothing', () => {
+    const broker = new DialogBroker();
+    void broker.open(card('q1', 'confirm'));
+    broker.settle('q1', { value: 'yes' }, { place: 'panel' });
+    expect(broker.isOpen('q1')).toBe(true);
+    const { sizes } = listen(broker);
+    // Refused: a confirm is answered Yes or No.
+    broker.settle('q1', { value: 'yes' }, { place: 'panel' });
+    // The answer that counts — the only change.
+    broker.settle('q1', { confirmed: true }, { place: 'panel' });
+    // Late, unknown, and a deadline for a question that is over.
+    broker.settle('q1', { confirmed: false }, { place: 'panel' });
+    broker.settle('nope', { cancelled: true }, { place: 'panel' });
+    expect(broker.expire('q1')).toBe(false);
+    expect(sizes).toEqual([0]);
+  });
+
+  it('stops telling a listener that stopped, and goes on when one throws', () => {
+    const lines: string[] = [];
+    const broker = new DialogBroker((line) => lines.push(line));
+    broker.onSizeChanged(() => {
+      throw new Error('badge broke');
+    });
+    const { sizes, stop } = listen(broker);
+    void broker.open(card('q1'));
+    stop();
+    broker.settle('q1', { value: 'a' }, { place: 'panel' });
+    expect(sizes).toEqual([1]);
+    expect(broker.isOpen('q1')).toBe(false);
+    expect(lines.join('\n')).toMatch(/badge broke/);
+  });
+});

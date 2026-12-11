@@ -16,12 +16,19 @@
  * The list of windows also holds the phone's notifications (`push.ts`,
  * §9): one switch for the computer, not one per window — the computer's
  * windows share the phone's subscription.
+ *
+ * A loader of version 2 keeps the phone paired with several computers, and
+ * runs one computer's UI at a time. While this one's runs, the list offers
+ * the others — with the questions waiting on them, which their hosts tell
+ * the loader — and the loader's own list of computers, where another one is
+ * opened (docs/design/remote-kit-adoption.md §4).
  */
 
 import { useEffect, useMemo, useState } from 'react';
 import {
   loaderApi,
   type DeviceClientState,
+  type LoaderMachine,
   type RoomInfo,
   type WingmanLoaderApi,
 } from '@sqowe/remote-protocol';
@@ -51,6 +58,7 @@ function PhoneFrame({
   const [listOpen, setListOpen] = useState(false);
   const open = loader.openRoomId();
   const push = usePush(loader, pushPlatform);
+  const others = useOtherComputers(loader);
 
   useEffect(() => {
     const stopRooms = loader.onRooms((next) => setRooms(next.slice()));
@@ -73,8 +81,12 @@ function PhoneFrame({
     (sum, info) => (info.room === open ? sum : sum + (questions.get(info.room) ?? 0)),
     0,
   );
+  // The questions waiting on the other computers, as their hosts said.
+  const away = others.reduce((sum, machine) => sum + machine.waiting, 0);
+  const waitingElsewhere = elsewhere + away;
   const showList = open === undefined || listOpen;
   const roomGone = open !== undefined && connection.kind === 'online' && openInfo === undefined;
+  const openMachine = loader.openMachine?.bind(loader);
 
   return (
     <div className="phone">
@@ -88,9 +100,9 @@ function PhoneFrame({
             onClick={() => setListOpen((value) => !value)}
           >
             {listOpen ? '←' : '☰'}
-            {!listOpen && elsewhere > 0 && (
-              <span className="phone-badge" aria-label={`${elsewhere} questions in other windows`}>
-                {elsewhere}
+            {!listOpen && waitingElsewhere > 0 && (
+              <span className="phone-badge" aria-label={elsewhereLabel(elsewhere, away)}>
+                {waitingElsewhere}
               </span>
             )}
           </button>
@@ -131,6 +143,9 @@ function PhoneFrame({
               else loader.openRoom(room);
             }}
             push={push}
+            {...(others.length > 0 && openMachine
+              ? { otherComputers: { machines: others, onOpen: () => openMachine(undefined) } }
+              : {})}
             onForget={() => {
               if (
                 window.confirm(
@@ -166,6 +181,44 @@ function usePush(
   return { view, controller };
 }
 
+/**
+ * The other computers the phone is paired with — a loader of version 2
+ * keeps them; an older one has only this one.
+ */
+function useOtherComputers(loader: WingmanLoaderApi): readonly LoaderMachine[] {
+  const read = (): readonly LoaderMachine[] =>
+    loader.apiVersion >= 2 && loader.machines
+      ? loader.machines().filter((machine) => !machine.open)
+      : [];
+  const [others, setOthers] = useState(read);
+  useEffect(() => {
+    if (loader.apiVersion < 2 || !loader.onMachines) return undefined;
+    const stop = loader.onMachines((machines) =>
+      setOthers(machines.filter((machine) => !machine.open)),
+    );
+    // What changed between the first render and the listener.
+    setOthers(read());
+    return stop;
+    // `read` reads only the loader.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loader]);
+  return others;
+}
+
+/** What the bar's badge counts: the other windows' questions, and the other computers'. */
+function elsewhereLabel(windows: number, computers: number): string {
+  const total = windows + computers;
+  if (computers === 0) return `${total} questions in other windows`;
+  if (windows === 0) return `${total} questions on other computers`;
+  return `${total} questions in other windows and on other computers`;
+}
+
+/** A computer as the phone's page names it — a pairing without names is Wingman's. */
+function computerLabel(machine: LoaderMachine): string {
+  const app = machine.appName ?? 'Sqowe Wingman';
+  return machine.computerName ? `${app} — ${machine.computerName}` : app;
+}
+
 /** The connection, in a word. */
 function ConnectionLabel({ state }: { state: DeviceClientState }) {
   const [label, tone] =
@@ -192,6 +245,7 @@ export function RoomList({
   open,
   questions,
   push,
+  otherComputers,
   onOpen,
   onForget,
 }: {
@@ -199,6 +253,8 @@ export function RoomList({
   open: string | undefined;
   questions: ReadonlyMap<string, number>;
   push?: { view: PushView; controller: PushController };
+  /** The other paired computers, and the way to the loader's list of them. */
+  otherComputers?: { machines: readonly LoaderMachine[]; onOpen: () => void };
   onOpen: (room: string) => void;
   onForget: () => void;
 }) {
@@ -246,11 +302,40 @@ export function RoomList({
           })}
         </ul>
       )}
+      {otherComputers && <OtherComputers {...otherComputers} />}
       {push && <PushSection view={push.view} controller={push.controller} />}
       <button type="button" className="phone-forget" onClick={onForget}>
         Forget this computer
       </button>
     </section>
+  );
+}
+
+/**
+ * The way to the other computers: the loader's list of them, where each
+ * one's state and waiting questions are shown and another is opened.
+ */
+function OtherComputers({
+  machines,
+  onOpen,
+}: {
+  machines: readonly LoaderMachine[];
+  onOpen: () => void;
+}) {
+  const waiting = machines.reduce((sum, machine) => sum + machine.waiting, 0);
+  const only = machines.length === 1 ? machines[0] : undefined;
+  return (
+    <button type="button" className="phone-room-item" onClick={onOpen}>
+      <span className="phone-room-item__name">Other computers</span>
+      <span className="phone-room-item__detail">
+        {only ? computerLabel(only) : `${machines.length} paired`}
+      </span>
+      {waiting > 0 && (
+        <span className="phone-badge" aria-label={`${waiting} questions on other computers`}>
+          {waiting}
+        </span>
+      )}
+    </button>
   );
 }
 

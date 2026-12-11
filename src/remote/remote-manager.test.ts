@@ -46,9 +46,11 @@ import {
   parseRemoteInnerMessage,
   parseRemotePairHandshakeMessage,
   parseRemotePairMessage,
+  toDisplayName,
   type RemoteCrypto,
   type RemotePairMessage,
 } from '@sqowe/remote-protocol';
+import { wingmanComputerName } from './kit-options';
 import { MockRelay } from '@sqowe/remote-protocol/testing';
 import type { PhoneChannel, RemoteHostBridge } from './view-hub';
 import { REMOTE_STATE_CONTEXT_KEY, type RemoteSettings } from './settings';
@@ -224,7 +226,10 @@ function gatedListSecrets(): {
  * reads the host's sealed answer and confirms it. The pairing's own tests
  * (`pairing.test.ts`) take it apart step by step; here it only has to work.
  */
-async function pairAPhone(link: string, name: string): Promise<{ deviceId: string }> {
+async function pairAPhone(
+  link: string,
+  name: string,
+): Promise<{ deviceId: string; appName?: string; computerName?: string }> {
   const pageCrypto = webcrypto as unknown as RemoteCrypto;
   const fromLink = parsePairingFragment(new URL(link).hash);
   if (!fromLink) throw new Error('the link did not parse');
@@ -269,7 +274,12 @@ async function pairAPhone(link: string, name: string): Promise<{ deviceId: strin
   if (!answer.ok || answer.message.t !== 'pairAccepted') throw new Error('expected pairAccepted');
   send(await seal({ t: 'pairConfirmed', deviceId: answer.message.deviceId }, 1));
   await new Promise<void>((resolve) => socket.once('close', () => resolve()));
-  return { deviceId: answer.message.deviceId };
+  const { deviceId, appName, computerName } = answer.message;
+  return {
+    deviceId,
+    ...(appName !== undefined ? { appName } : {}),
+    ...(computerName !== undefined ? { computerName } : {}),
+  };
 }
 
 function makeSettings(over: Partial<RemoteSettings> = {}): RemoteSettings {
@@ -962,6 +972,25 @@ describe('RemoteManager — the paired phones', () => {
     await waitUntil(() => cards.some((c) => c.status === 'approved'), 'the pairing');
     await quiet(100);
     expect(announcements()).toEqual([[], [deviceId]]);
+    manager.dispose();
+  });
+
+  it("tells the phone it pairs with the app's name and the computer's", async () => {
+    // A phone paired with several computers shows "Sqowe Wingman — <computer>"
+    // for this one (remote-kit-adoption.md §4).
+    relay = await MockRelay.start({ token: TOKEN });
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: makeSecrets({ [REMOTE_TOKEN_SECRET_KEY]: TOKEN }),
+    });
+    vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue('Allow' as never);
+    await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }));
+    const card = await manager.pairPhone();
+
+    const paired = await pairAPhone(card?.link ?? '', 'Pixel');
+    expect(paired.appName).toBe('Sqowe Wingman');
+    const computer = wingmanComputerName();
+    expect(paired.computerName).toBe(computer === undefined ? undefined : toDisplayName(computer));
     manager.dispose();
   });
 
@@ -2058,16 +2087,46 @@ describe('RemoteManager — push', () => {
     };
   }
 
-  function fakeSender(): { sender: PushSender; sent: string[] } {
+  function fakeSender(): { sender: PushSender; sent: string[]; payloads: string[] } {
     const sent: string[] = [];
+    const payloads: string[] = [];
     const sender = new PushSender({
-      send: async (sub) => {
+      send: async (sub, payload) => {
         sent.push(sub.endpoint);
+        payloads.push(payload);
         return { statusCode: 201 };
       },
     });
-    return { sender, sent };
+    return { sender, sent, payloads };
   }
+
+  it('opens, from a notification, this computer and this window', async () => {
+    // A phone paired with several computers must know whose window a
+    // notification is about (remote-kit-adoption.md §4).
+    relay = await MockRelay.start({ token: TOKEN });
+    const bridge = pushBridge();
+    const { sender, payloads } = fakeSender();
+    const manager = new RemoteManager({
+      storageDir: tempDir(),
+      secrets: pairedSecrets(),
+      bridge,
+      pushSender: sender,
+      windowFocused: () => false,
+    });
+    const { publicKey } = await manager.push.vapidKeys();
+    await manager.push.setSubscription('device-1', subscription(), publicKey);
+    expect(await manager.start(makeSettings({ relayUrl: relay.httpBaseUrl }))).toBe('started');
+
+    bridge.fire({ kind: 'question' });
+    await waitUntil(() => payloads.length === 1, 'the notice to go out');
+    const { notification } = JSON.parse(payloads[0]!) as { notification: { navigate: string } };
+    const link = new URL(notification.navigate);
+    const fragment = new URLSearchParams(link.hash.slice(1));
+    expect(link.origin).toBe(new URL(relay.httpBaseUrl).origin);
+    expect(fragment.get('machine')).toBe(manager.machineId);
+    expect(fragment.get('room')).toBeTruthy();
+    manager.dispose();
+  });
 
   it('sends a question to a subscribed phone while the window is not focused — and stops with Remote Control', async () => {
     relay = await MockRelay.start({ token: TOKEN });

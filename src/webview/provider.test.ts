@@ -81,6 +81,14 @@ class FakePhoneSession implements PhoneSession {
     // The cards that waited for a greeting are gone.
   }
 
+  /** The numbers of waiting questions read when the hub said they changed. */
+  public readonly questionCounts: Array<number | undefined> = [];
+
+  public async questionsChanged(): Promise<boolean> {
+    this.questionCounts.push(this._options.waitingQuestions?.());
+    return true;
+  }
+
   /** The host messages the phone was sent. */
   public messages(): HostMessage[] {
     return this.sent
@@ -2450,5 +2458,103 @@ describe('WingmanViewProvider — the moments of a push notification', () => {
     provider.onPushMoment((moment) => moments.push(moment));
     provider.postAgentEvent({ type: 'agent_settled' } as never);
     expect(moments).toEqual([{ kind: 'finished' }]);
+  });
+});
+
+// ─── The questions waiting (remote-kit-adoption.md §4) ────────────────────────
+
+describe('WingmanViewProvider — how many questions wait, for the phones', () => {
+  it("counts the broker's open questions, and says when the number changes", () => {
+    const { provider } = resolveProvider();
+    expect(provider.waitingQuestions()).toBe(0);
+    const broker = new DialogBroker();
+    provider.setDialogBroker(broker);
+    const heard: number[] = [];
+    const listening = provider.onQuestionsChanged(() => heard.push(provider.waitingQuestions()));
+
+    void broker.open({ ...QUESTION, id: 'q1' });
+    void broker.open({ ...QUESTION, id: 'q2' });
+    broker.settle('q1', { value: 'a' }, { place: 'panel' });
+    listening.dispose();
+    broker.expire('q2');
+
+    // Opened, opened, answered — and nothing once the listener stopped.
+    expect(heard).toEqual([1, 2, 1]);
+    expect(provider.waitingQuestions()).toBe(0);
+  });
+
+  it('does not hear the questions of a broker it was given before', () => {
+    const { provider } = resolveProvider();
+    const old = new DialogBroker();
+    provider.setDialogBroker(old);
+    provider.setDialogBroker(new DialogBroker());
+    let heard = 0;
+    provider.onQuestionsChanged(() => (heard += 1));
+    void old.open({ ...QUESTION, id: 'q1' });
+    expect(heard).toBe(0);
+    expect(provider.waitingQuestions()).toBe(0);
+  });
+
+  it('says the number may have changed when it is given another broker', () => {
+    const { provider } = resolveProvider();
+    const old = new DialogBroker();
+    provider.setDialogBroker(old);
+    void old.open({ ...QUESTION, id: 'q1' });
+    const heard: number[] = [];
+    provider.onQuestionsChanged(() => heard.push(provider.waitingQuestions()));
+
+    provider.setDialogBroker(new DialogBroker());
+
+    expect(heard).toEqual([0]);
+  });
+
+  it('goes on when a listener throws', () => {
+    const { provider } = resolveProvider();
+    const broker = new DialogBroker();
+    provider.setDialogBroker(broker);
+    let heard = 0;
+    provider.onQuestionsChanged(() => {
+      throw new Error('badge broke');
+    });
+    provider.onQuestionsChanged(() => (heard += 1));
+    void broker.open({ ...QUESTION, id: 'q1' });
+    expect(heard).toBe(1);
+    expect(broker.isOpen('q1')).toBe(true);
+  });
+
+  it("gives a phone's session the number through the hub, and tells it of every change", async () => {
+    const provider = new WingmanViewProvider(vscode.Uri.parse('vscode-resource://ext'));
+    provider.setController(makeController() as unknown as AgentController);
+    const broker = new DialogBroker();
+    provider.setDialogBroker(broker);
+    const sessions = new Map<string, FakePhoneSession>();
+    const hub = new ViewHub({
+      crypto: webcrypto as unknown as RemoteCrypto,
+      room: 'room-1',
+      version: '0.5.5',
+      devices: {
+        list: async () => [
+          { id: 'device-1', name: 'a phone', pairedAt: 0, key: base64Encode(new Uint8Array(32).fill(7)) },
+        ],
+      } as unknown as DeviceStore,
+      send: () => true,
+      bridge: provider,
+      sessionFactory: (options) => {
+        const session = new FakePhoneSession(options);
+        sessions.set(options.deviceId, session);
+        return session;
+      },
+    });
+    provider.setPhoneChannel(hub);
+    await hub.onFrame('device-1', 'x');
+    const session = sessions.get('device-1')!;
+
+    void broker.open({ ...QUESTION, id: 'q1' });
+    broker.settle('q1', { cancelled: true }, { place: 'phone', deviceId: 'device-1' });
+    expect(session.questionCounts).toEqual([1, 0]);
+
+    hub.dispose();
+    void broker.open({ ...QUESTION, id: 'q2' });
+    expect(session.questionCounts).toEqual([1, 0]);
   });
 });

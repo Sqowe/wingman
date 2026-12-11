@@ -115,8 +115,26 @@ export class DialogBroker {
   private readonly _settled = new Map<string, DialogSettlement>();
   /** Who wants to know that a question was opened — the push notifications. */
   private readonly _openedListeners = new Set<(card: UiDialogMessage) => void>();
+  /** Who wants to know how many questions are open — the phones' loader. */
+  private readonly _sizeListeners = new Set<() => void>();
 
   constructor(private readonly _log: (line: string) => void = () => undefined) {}
+
+  /**
+   * Hear every change in how many questions are open ({@link size}): a
+   * question was opened, answered or ended. Returns how to stop.
+   *
+   * A phone's loader shows the number for this computer while another app's
+   * UI is on screen (docs/design/remote-kit-adoption.md §4). A listener is
+   * told once the change is complete, and a listener that throws changes
+   * nothing about the question.
+   */
+  public onSizeChanged(listener: () => void): () => void {
+    this._sizeListeners.add(listener);
+    return () => {
+      this._sizeListeners.delete(listener);
+    };
+  }
 
   /**
    * Hear every question that is opened, whatever shows it — the point the
@@ -163,6 +181,7 @@ export class DialogBroker {
         this._log(`[DialogBroker] a listener of question ${card.id} failed: ${String(err)}`);
       }
     }
+    this._sizeChanged();
     return outcome;
   }
 
@@ -226,6 +245,7 @@ export class DialogBroker {
     this._remember(id, settled);
     this._withdraw(id, question, 'answeredElsewhere', settled);
     question.resolve({ kind: 'answered', answer, by });
+    this._sizeChanged();
     return { status: 'settled' };
   }
 
@@ -268,6 +288,18 @@ export class DialogBroker {
     this._open.delete(id);
     this._withdraw(id, question, reason);
     question.resolve({ kind: 'ended', reason });
+    this._sizeChanged();
+  }
+
+  /** Tell the listeners that the number of open questions changed. */
+  private _sizeChanged(): void {
+    for (const listener of [...this._sizeListeners]) {
+      try {
+        listener();
+      } catch (err) {
+        this._log(`[DialogBroker] a listener of the open questions failed: ${String(err)}`);
+      }
+    }
   }
 
   /**

@@ -200,6 +200,11 @@ export interface PhoneSession {
   onFrame(ct: string): Promise<void>;
   /** Send an inner message to the phone. */
   send(message: RemoteInnerMessage): Promise<boolean>;
+  /**
+   * The number of questions waiting may have changed: the phone's loader is
+   * told, when it reads the number and the number is new.
+   */
+  questionsChanged(): Promise<boolean>;
   /** The session was replaced — the cards that waited for a greeting go. */
   reset(): void;
   /** Close the session. */
@@ -230,6 +235,15 @@ export interface RemoteHostBridge {
    * or a run finished (§9). Optional — a bridge without it sends none.
    */
   onPushMoment?(listener: (moment: PushMoment) => void): { dispose(): void };
+  /**
+   * How many questions pi is waiting on in this window. A phone's loader
+   * shows the number for this computer while another app's UI is on screen
+   * (docs/design/remote-kit-adoption.md §4). Optional — without it the
+   * phones are not told.
+   */
+  waitingQuestions?(): number;
+  /** Hear that the number of questions waiting may have changed. */
+  onQuestionsChanged?(listener: () => void): { dispose(): void };
 }
 
 /** A moment a push notification may be sent for. */
@@ -488,9 +502,15 @@ export class ViewHub {
    * lines that matter.
    */
   private readonly _droppedTypes = new Set<string>();
+  /** How to stop hearing that the number of questions waiting changed. */
+  private readonly _questionsListener?: { dispose(): void };
 
   constructor(options: ViewHubOptions) {
     this._options = options;
+    // The phones' loaders show how many questions wait here; the sessions
+    // decide when a phone is told, the hub only says that it may have
+    // changed.
+    this._questionsListener = options.bridge.onQuestionsChanged?.(() => this._questionsChanged());
   }
 
   /** How many phones have a session with this window. */
@@ -1022,6 +1042,7 @@ export class ViewHub {
     // sending a room that is gone.
     this._generation += 1;
     this._disposed = true;
+    this._questionsListener?.dispose();
     this._buffer.clear();
     for (const state of this._phones.values()) {
       state.session.close('Remote Control stopped');
@@ -1033,6 +1054,21 @@ export class ViewHub {
   }
 
   // ─── Internals ─────────────────────────────────────────────────────────────
+
+  /**
+   * The number of questions waiting may have changed: every phone's session
+   * is told, and sends the number if its phone reads it and it is new. A
+   * revoked phone is given nothing of the room any more (§5.3).
+   */
+  private _questionsChanged(): void {
+    if (this._disposed) return;
+    for (const [deviceId, state] of this._phones) {
+      if (state.revoked || !state.session.established) continue;
+      state.session.questionsChanged().catch((err: unknown) => {
+        this._log(`the number of waiting questions was not sent to ${deviceId}: ${String(err)}`);
+      });
+    }
+  }
 
   /** The state of one phone — made once, however many frames arrive at once. */
   private async _phoneState(deviceId: string): Promise<PhoneState | undefined> {
@@ -1057,6 +1093,10 @@ export class ViewHub {
         this._log(`the connection of ${deviceId} ended while its session was being made`);
         return undefined;
       }
+      const bridge = this._options.bridge;
+      const waitingQuestions = bridge.waitingQuestions
+        ? (): number => bridge.waitingQuestions?.() ?? 0
+        : undefined;
       const session = (this._options.sessionFactory ?? ((o) => new DeviceSession(o)))({
         crypto: this._options.crypto,
         deviceId,
@@ -1068,6 +1108,9 @@ export class ViewHub {
         // and which of its messages are question cards.
         appName: WINGMAN_APP_NAME,
         questionCards: wingmanQuestionCards,
+        // How many questions wait here, for the phone's loader
+        // (docs/design/remote-kit-adoption.md §4) — when the provider can say.
+        ...(waitingQuestions ? { waitingQuestions } : {}),
         send: (sealed) => this._options.send(deviceId, sealed),
         ...(this._options.ui ? { ui: this._options.ui } : {}),
         events: {

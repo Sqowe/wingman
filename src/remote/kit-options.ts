@@ -9,12 +9,15 @@
  *
  * - the app's name, as the phone's notices say it;
  * - what a push notification says, and the VAPID subject to fall back on;
- * - which of Wingman's host messages are question cards.
+ * - which of Wingman's host messages are question cards;
+ * - the names a pairing carries, so that a phone paired with several
+ *   computers can tell them apart.
  *
  * The words are the ones Wingman used before the kit, so that nothing the
  * user sees changes.
  */
 
+import { hostname } from 'node:os';
 import type { PushWording, QuestionCardClassifier } from '@sqowe/remote-protocol/host';
 import type { UiDialogCancelMessage, UiDialogMessage } from '../shared/messages';
 
@@ -36,6 +39,38 @@ export const WINGMAN_PUSH_WORDING: PushWording = {
   // push service refuses a subject on `localhost`: the project's page.
   fallbackSubject: 'https://github.com/sqowe/wingman',
 };
+
+/**
+ * Wingman's name in a pairing: what a phone paired with several computers
+ * shows for it — "Sqowe Wingman — MacBook". It is the name the phone's page
+ * already gives a pairing made before it learned the names, so a phone
+ * paired again shows the same.
+ */
+export const WINGMAN_PAIRING_APP_NAME = 'Sqowe Wingman';
+
+/** An IPv4 address: a computer without a name of its own. */
+const IPV4_ADDRESS = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/**
+ * The computer's name in a pairing: its network name without the domain,
+ * so that `Mikhails-MacBook-Pro.local` is `Mikhails-MacBook-Pro`. An
+ * address is kept whole — its first part alone would be a number. Nothing
+ * when the computer has no name; the kit makes the name fit to show.
+ *
+ * It travels only inside the encrypted pairing, to the phone being paired.
+ */
+export function wingmanComputerName(name: () => string = hostname): string | undefined {
+  let full: string;
+  try {
+    full = name().trim();
+  } catch {
+    return undefined;
+  }
+  if (full === '') return undefined;
+  if (IPV4_ADDRESS.test(full)) return full;
+  const first = full.split('.')[0];
+  return first === '' ? undefined : first;
+}
 
 /** The message that asks a question pi waits on. */
 const QUESTION_CARD: UiDialogMessage['type'] = 'uiDialog';

@@ -384,12 +384,12 @@ async function phoneThatHasNotGreeted(): Promise<{
 /** The phone's greeting — the first encrypted frame it sends. */
 async function sayHello(
   phone: { send: (message: unknown, counter?: number) => Promise<void> },
-  options: { cachedUi?: string } = {},
+  options: { cachedUi?: string; loaderVersion?: string } = {},
 ): Promise<void> {
   await phone.send({
     t: 'hello',
     protocolVersion: 1,
-    loaderVersion: '1',
+    loaderVersion: options.loaderVersion ?? '1',
     ...(options.cachedUi !== undefined ? { cachedUi: options.cachedUi } : {}),
     visible: true,
   });
@@ -980,5 +980,49 @@ describe("the host's side of a phone's session", () => {
     // The greeting's answer and the bundle — and nothing else: the card
     // belonged to the connection that is gone.
     expect(sentCount()).toBe(4);
+  });
+});
+
+describe("the questions waiting, told to the phone's loader", () => {
+  /** The window's count of questions, and a way to change it — as the provider says it. */
+  function counting(start: number): { bridge: Partial<RemoteHostBridge>; set: (value: number) => void } {
+    let count = start;
+    const listeners = new Set<() => void>();
+    return {
+      bridge: {
+        waitingQuestions: () => count,
+        onQuestionsChanged: (listener) => {
+          listeners.add(listener);
+          return { dispose: () => listeners.delete(listener) };
+        },
+      },
+      set: (value) => {
+        count = value;
+        for (const listener of [...listeners]) listener();
+      },
+    };
+  }
+
+  it('tells a phone on loader 2 after the greeting, and again on every change', async () => {
+    const questions = counting(2);
+    const { deviceId, deviceKey } = await startHost({ withUi: true, bridge: questions.bridge });
+    const phone = await greet(deviceId, deviceKey);
+    await sayHello(phone, { cachedUi: 'a'.repeat(64), loaderVersion: '2' });
+    expect((await phone.receive(0))['t']).toBe('helloReply');
+    expect(await phone.receive(1)).toEqual({ t: 'waiting', questions: 2 });
+    questions.set(3);
+    expect(await phone.receive(2)).toEqual({ t: 'waiting', questions: 3 });
+  });
+
+  it('tells a phone on loader 1 nothing — it would hand the message to the UI', async () => {
+    const questions = counting(2);
+    const { deviceId, deviceKey } = await startHost({ withUi: true, bridge: questions.bridge });
+    const phone = await greet(deviceId, deviceKey);
+    await sayHello(phone, { cachedUi: 'a'.repeat(64), loaderVersion: '1' });
+    expect((await phone.receive(0))['t']).toBe('helloReply');
+    questions.set(3);
+    // The next frame is the host's answer to what the phone sends next.
+    await phone.send({ t: 'catchup' });
+    expect((await phone.receive(1))['t']).not.toBe('waiting');
   });
 });

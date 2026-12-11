@@ -158,8 +158,12 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
   private _broker?: DialogBroker;
   /** How to stop hearing the broker's questions. */
   private _brokerOpened?: () => void;
+  /** How to stop hearing how many of the broker's questions are open. */
+  private _brokerSize?: () => void;
   /** Who hears the moments a push notification is about (§9). */
   private readonly _pushListeners = new Set<(moment: PushMoment) => void>();
+  /** Who hears that the number of questions waiting changed — the phones. */
+  private readonly _questionListeners = new Set<() => void>();
   /**
    * The open questions this panel shows as a card, keyed by pi's request id.
    *
@@ -409,7 +413,13 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
    */
   public setDialogBroker(broker: DialogBroker): void {
     this._brokerOpened?.();
+    this._brokerSize?.();
     this._broker = broker;
+    // The phones' loaders show how many questions wait in this window. The
+    // new broker's number may differ from the old one's: the phones read it
+    // again now — a number they already have is not sent twice.
+    this._brokerSize = broker.onSizeChanged(() => this._fireQuestionsChanged());
+    this._fireQuestionsChanged();
     // Every question pi asks is a moment for a push notification, whatever
     // shows it — a permission prompt in a quick pick above all (§9).
     this._brokerOpened = broker.onOpened((card) =>
@@ -432,6 +442,38 @@ export class WingmanViewProvider implements vscode.WebviewViewProvider {
         this._pushListeners.delete(listener);
       },
     };
+  }
+
+  /**
+   * How many questions pi is waiting on in this window — every open
+   * question, whatever shows it. A phone's loader shows the number for this
+   * computer while another app's UI is on screen
+   * (docs/design/remote-kit-adoption.md §4).
+   */
+  public waitingQuestions(): number {
+    return this._broker?.size ?? 0;
+  }
+
+  /** Hear that the number of questions waiting may have changed. */
+  public onQuestionsChanged(listener: () => void): { dispose(): void } {
+    this._questionListeners.add(listener);
+    return {
+      dispose: () => {
+        this._questionListeners.delete(listener);
+      },
+    };
+  }
+
+  private _fireQuestionsChanged(): void {
+    for (const listener of [...this._questionListeners]) {
+      try {
+        listener();
+      } catch (err) {
+        this._controller?.outputChannel?.appendLine(
+          `[WingmanViewProvider] a listener of the waiting questions failed: ${String(err)}`,
+        );
+      }
+    }
   }
 
   private _firePushMoment(moment: PushMoment): void {

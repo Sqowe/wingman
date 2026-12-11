@@ -35,6 +35,13 @@
  *   no gesture, which is what the start's renewals use.
  * - **iPhone: the Home Screen app only.** A Safari tab on an iPhone has no
  *   notifications at all; the page says so.
+ * - **One registration per computer.** A service worker registration holds
+ *   one subscription, made with one key, and every computer has its own key.
+ *   A loader of version 2 hands each computer's UI a registration of its own
+ *   (`pushRegistration()`), and only that one is used — the page's shared one
+ *   would let each computer push the others' subscriptions out. A phone that
+ *   subscribed under loader 1 is subscribed again on its computer's own
+ *   registration by the start's renewal, and the computer keeps the newer.
  *
  * ## One step at a time
  *
@@ -64,6 +71,7 @@
 import {
   base64UrlDecode,
   parseRemoteInnerMessage,
+  type LoaderPushRegistration,
   type RemotePushStatus,
   type WingmanLoaderApi,
 } from '@sqowe/remote-protocol';
@@ -99,8 +107,19 @@ export interface PushPlatform {
   support(): PushSupport;
   /** `Notification.permission`. */
   permission(): 'default' | 'granted' | 'denied';
-  /** The push manager — the service worker's, else the page's own. */
-  pushManager(): Promise<PushManagerLike | undefined>;
+  /**
+   * The push manager to subscribe with.
+   *
+   * A loader of version 2 gives every computer a service worker
+   * registration of its own: a registration holds one subscription, and
+   * every computer signs its pushes with its own key. So the manager is
+   * that registration's — never the page's, which every computer shares,
+   * and through which one computer's subscription would push another's out;
+   * a loader of version 2 that offers no such registration gives no push.
+   * An older loader has the one computer: the page's service worker's
+   * manager, else the page's own.
+   */
+  pushManager(loader: WingmanLoaderApi): Promise<PushManagerLike | undefined>;
 }
 
 /** What the notifications section shows. */
@@ -116,7 +135,11 @@ export type PushView =
   /** The computer cannot send notifications, for a reason the user can read. */
   | { kind: 'unavailable'; message: string };
 
-/** How long the service worker is waited for before the page's own push manager is tried. */
+/**
+ * How long the service worker is waited for — before the page's own push
+ * manager is tried, or, with a loader of version 2, before push is given up
+ * for this run.
+ */
 const WORKER_WAIT_MS = 10_000;
 
 /** How long an answer is waited for before the question goes again. */
@@ -147,7 +170,16 @@ export const browserPushPlatform: PushPlatform = {
       ?.permission;
     return permission === 'granted' || permission === 'denied' ? permission : 'default';
   },
-  async pushManager() {
+  async pushManager(loader) {
+    // Loader 2 and later: this computer's own registration, and nothing
+    // else — such a loader may be paired with several computers, and the
+    // page's push managers are shared by all of them. A loader that offers
+    // no registration of the computer's own has no push for its UI.
+    if (loader.apiVersion >= 2) {
+      if (typeof loader.pushRegistration !== 'function') return undefined;
+      const ask = loader.pushRegistration.bind(loader);
+      return machinePushManager(ask, WORKER_WAIT_MS);
+    }
     if ('serviceWorker' in navigator) {
       const registration = await Promise.race([
         navigator.serviceWorker.ready,
@@ -160,6 +192,75 @@ export const browserPushPlatform: PushPlatform = {
     return pagePush ? (pagePush as PushManagerLike) : undefined;
   },
 };
+
+/** The parts of a service worker a registration's state is read from — the browser's has them. */
+interface WorkerLike {
+  readonly state: string;
+  addEventListener(type: 'statechange', listener: () => void): void;
+  removeEventListener(type: 'statechange', listener: () => void): void;
+}
+
+/** What a registration says about its workers — the browser's `ServiceWorkerRegistration` says it. */
+interface WorkerStates {
+  readonly active?: unknown;
+  readonly installing?: WorkerLike | null;
+  readonly waiting?: WorkerLike | null;
+}
+
+/**
+ * This computer's own push manager, from a loader of version 2.
+ *
+ * The loader hands over the registration as the browser made it, and a
+ * new one's worker may still be starting. A push manager subscribes only
+ * through a registration whose worker is active — the browser refuses
+ * otherwise, with the `InvalidStateError` a subscription made with another
+ * key also gives — so the worker is waited for. Undefined when the loader
+ * has no registration for this computer, or it is not running within
+ * `waitMs`: the page's own push manager is not the fallback, since every
+ * computer shares it.
+ */
+async function machinePushManager(
+  ask: () => Promise<LoaderPushRegistration | undefined>,
+  waitMs: number,
+): Promise<PushManagerLike | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), waitMs);
+  });
+  try {
+    const registration = await Promise.race([ask().catch(() => undefined), expired]);
+    if (!registration) return undefined;
+    return (await workerRunning(registration, expired)) ? registration.pushManager : undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Whether the registration's worker is active, or becomes active before
+ * `expired`. A registration that does not say how its worker stands is
+ * taken at its word.
+ */
+function workerRunning(registration: LoaderPushRegistration, expired: Promise<unknown>): Promise<boolean> {
+  const states = registration as LoaderPushRegistration & WorkerStates;
+  if (!('active' in states) || states.active) return Promise.resolve(true);
+  const worker = states.installing ?? states.waiting;
+  if (!worker || worker.state === 'redundant') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const finish = (running: boolean): void => {
+      worker.removeEventListener('statechange', onChange);
+      resolve(running);
+    };
+    // The registration's active worker is set as the worker starts
+    // activating — the moment it can subscribe.
+    const onChange = (): void => {
+      if (states.active) finish(true);
+      else if (worker.state === 'redundant') finish(false);
+    };
+    worker.addEventListener('statechange', onChange);
+    void expired.then(() => finish(false));
+  });
+}
 
 /** The phone's push notifications. */
 export class PushController {
@@ -259,7 +360,7 @@ export class PushController {
       return;
     }
     this._managerState = 'loading';
-    void this._platform.pushManager().then(
+    void this._platform.pushManager(this._loader).then(
       (manager) => {
         if (run !== this._run) return;
         this._manager = manager;
