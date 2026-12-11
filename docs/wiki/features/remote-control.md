@@ -1,4 +1,4 @@
-<!-- sources: docs/design/remote-control.md, README.md#remote-control, package.json#contributes, src/commands/remote.ts, src/remote/remote-manager.ts, src/remote/settings.ts, src/remote/push-policy.ts, src/remote/push-notifier.ts, webview-ui/src/loader/, webview-ui/src/remote/, docs/chats/wingman-relay-documentation-wording-changes-2026-11-30.md -->
+<!-- sources: docs/design/remote-control.md, docs/design/remote-kit-adoption.md, README.md#remote-control, package.json#contributes, src/commands/remote.ts, src/remote/remote-manager.ts, src/remote/settings.ts, src/remote/kit-options.ts, webview-ui/src/remote/, @sqowe/remote-protocol (../wingman-relay/packages/remote-protocol), ../wingman-relay/packages/loader/, docs/chats/wingman-relay-documentation-wording-changes-2026-11-30.md -->
 
 # Remote Control
 
@@ -15,7 +15,9 @@ has finished, your phone can notify you.
 
 Remote Control is **off by default**. It uses a small relay that you deploy and trust yourself;
 there is no shared Wingman relay. The relay forwards encrypted messages and serves the phone's
-loader, while the extension delivers the phone's current UI through the encrypted connection.
+page, called **Sqowe Remote**, while the extension delivers the phone's current chat through the
+encrypted connection. One relay serves every computer you pair, and other Sqowe apps too, so one
+phone can reach Wingman on more than one computer.
 
 > A paired phone can read the conversation, send prompts, stop the agent, and answer questions
 > and permission prompts. Only pair a phone you trust, and read each permission request before
@@ -80,7 +82,8 @@ Use a normal, not private, Safari window on iOS/iPadOS 16.4 or later:
 
 1. Open your relay's page in Safari.
 2. Tap **Share → Add to Home Screen**.
-3. Open the installed Wingman app from the Home Screen.
+3. Open the installed app from the Home Screen. It is called **Sqowe Remote**; an older relay
+   names it **Wingman**.
 4. Pair **from inside that app**, using its camera scanner or by pasting the pairing link.
 
 A Home Screen app and Safari keep separate storage. Pairing in a Safari tab therefore does not
@@ -88,6 +91,20 @@ pair the installed app. On an iPhone, notifications are available only in the Ho
 
 ![Pairing a phone with a QR code](../assets/remote-control-pairing.png)
 > ⚠️ TODO (human): capture the VS Code pairing card and the phone's pairing screen → `docs/wiki/assets/remote-control-pairing.png`
+
+#### More than one computer
+
+The same phone can be paired with Wingman on several computers that use the same relay. Run
+**Pair a Phone** on each computer and pair the same phone — on an iPhone or iPad, from inside the
+same Home Screen app. Pairing another computer keeps the ones already paired.
+
+The phone tells them apart by name: each pairing carries the app's name and the computer's
+network name, for example **Sqowe Wingman — MacBook**. With more than one computer paired, the
+page opens on a list of them, with each computer's connection and the number of questions waiting
+on it. A notification or a link that names a computer opens that computer directly.
+
+This needs an up-to-date relay. An older relay keeps one computer per phone, and pairing a second
+computer replaces the first.
 
 ### 3. Work from the phone
 
@@ -98,7 +115,10 @@ assistant output and tool cards, and follows the phone's light/dark setting.
   session.
 - Press **Stop** while the agent is running to abort the turn in VS Code.
 - Use **☰** to return to the window list. Each running VS Code window is a separate chat; a
-  badge shows questions waiting in another window.
+  badge shows questions waiting in another window, or on another computer.
+- With more than one computer paired, the window list also shows **Other computers** — the other
+  computer's name, or how many there are, with a badge for the questions waiting on them. Tap it
+  to go to the list of computers and open another one.
 - Copy text or open an agent's web link locally on the phone.
 
 A prompt written on either surface appears on the other. If the phone is disconnected when you
@@ -126,7 +146,10 @@ reopens the card so you can send it after reconnecting.
 
 Open the phone's **Windows** list and find **Notifications**, then tap **Turn on notifications**
 and allow the browser's permission request. Notifications are one setting for this phone and
-computer, shared by the computer's VS Code windows.
+computer, shared by the computer's VS Code windows. With several computers paired, each one has
+its own: turning them on for one computer does not turn them off for another. If notifications
+were on before your relay was updated, the phone moves them over by itself the next time you open
+that computer on it.
 
 A notification names the VS Code window and says only **Needs an answer** or **Finished** —
 never the command, question, or agent output. Wingman sends one only when:
@@ -136,7 +159,7 @@ never the command, question, or agent output. Wingman sends one only when:
 
 Questions always produce a notification when those conditions hold. Finished runs do too by
 default; turn off `sqoweWingman.remote.notifyOnFinish` if you want question notifications only.
-Tapping a notification opens its VS Code window on the phone.
+Tapping a notification opens its computer and VS Code window on the phone.
 
 Use **Turn off notifications** in the same phone section to stop them. The phone shows them off
 only after the computer confirms that it removed the subscription. If notifications are blocked,
@@ -153,7 +176,8 @@ notification state. Select a phone and confirm **Revoke** to disconnect it and d
 it must pair again before it can reconnect.
 
 On the phone, **Windows → Forget this computer** removes that computer's pairing from the phone.
-Use this when you no longer want the browser to connect.
+Use this when you no longer want the browser to connect. Other computers stay paired; the phone
+then shows the list of them.
 
 Turning `sqoweWingman.remote.enabled` off stops Remote Control in every open window but keeps
 paired phones for later. At that moment Wingman can offer **Forget paired devices**, which
@@ -186,7 +210,9 @@ becomes visible; this does not unpair the phone.
 | **Pair a Phone** is greyed out | Run **Start Remote Control** first; pairing needs a running connection. |
 | Start succeeds but there is no QR code | Run **Sqowe Wingman: Pair a Phone**; Start only opens the connection. |
 | The code expired, was used, or the relay connection dropped | Run **Pair a Phone** again and use the new code. |
-| The phone says to update the relay | Update your self-hosted relay and its loader to a version your extension supports. |
+| The phone says to update the relay | Update your self-hosted relay to a version your extension supports; the relay serves the phone's page. |
+| Pairing a second computer replaced the first | Your relay serves the older page, which keeps one computer per phone. Update the relay, then pair the first computer again. |
+| The Home Screen app is still called **Wingman** | It keeps the name it was installed with. Adding it to the Home Screen again shows **Sqowe Remote**; on an iPhone or iPad the new app has storage of its own, so pair it again from inside it. |
 | The phone is online but no window appears | Run **Start Remote Control** in the VS Code window you want to open. |
 | A prompt says **Not sent** | Wait for the phone to reconnect, then send it again. VS Code did not receive the first attempt. |
 | An iPhone has no notification controls | Open the Home Screen app, allow notifications from a tap, and pair from inside that app. |

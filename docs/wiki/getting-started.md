@@ -32,7 +32,7 @@ pi already installed.
 
 ```sh
 git clone https://github.com/sqowe/wingman.git
-cd sqowe-wingman
+cd wingman
 npm run install:all   # install host + webview dependencies
 npm run build         # bundle host (esbuild) + webview (Vite) into dist/
 ```
@@ -41,8 +41,8 @@ Then either run it in an Extension Development Host (press F5 in VS Code) or pac
 install a VSIX:
 
 ```sh
-npm run vsce:package                       # produces sqowe-wingman-0.1.8.vsix
-code --install-extension sqowe-wingman-0.1.8.vsix
+npm run vsce:package                       # produces sqowe-wingman-0.5.5.vsix
+code --install-extension sqowe-wingman-0.5.5.vsix
 ```
 
 Or in VS Code: Extensions view → ⋯ menu → Install from VSIX… → pick the file, then reload.
