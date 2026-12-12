@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — the Sqowe remote kit, 0.1.2
+
+`@sqowe/remote-protocol` is now `^0.1.2`. Wingman's own code is unchanged, and what the user
+sees depends on the relay, which serves the phone's page:
+
+- **A phone is told when the computer closes its session.** Until now a phone whose session the
+  computer ended kept its connection to the relay and waited: its next message reached a computer
+  that had forgotten the key, and nothing answered until the connection dropped or the page was
+  reloaded. The computer now sends a closing notice, and the phone greets the window again. This
+  needs a relay that serves **loader 3**; an older relay is sent nothing and behaves as before.
+- **A phone no longer retries a computer it cannot use in a loop.** The wait before it greets a
+  window again doubles, from 5 seconds up to a minute, and is remembered for ten minutes — so a
+  window that opens and closes its room is not greeted again at once. This is the phone's page,
+  so it comes with the relay's loader as well.
+
 ## [0.6.1] - 2026-12-11
 
 ### Fixed

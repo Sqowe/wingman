@@ -167,6 +167,8 @@ async function openWindow(
 interface PhoneLog {
   states: DeviceClientState[];
   rooms: RoomInfo[];
+  /** Every state each room went through, in order — `room-1: ready`, `room-1: failed`, … */
+  history: string[];
   host: Array<{ room: string; message: Record<string, unknown> }>;
   /** The UIs the phone kept, by hash. */
   kept: Map<string, Uint8Array>;
@@ -183,10 +185,13 @@ async function startPhone(
   const log: PhoneLog = {
     states: [],
     rooms: [],
+    history: [],
     host: [],
     kept: options.cache ?? new Map(),
     bundles: 0,
   };
+  /** Each room's state as last reported — so that a state is recorded once. */
+  const lastState = new Map<string, RoomInfo['state']>();
   const client = new DeviceClient({
     crypto,
     connect: sockets.connect,
@@ -218,6 +223,13 @@ async function startPhone(
       onState: (state) => log.states.push(state),
       onRooms: (rooms) => {
         log.rooms = rooms.slice();
+        // The order a room's states came in: a room that was told something
+        // and came back shows `failed` between its two `ready`s.
+        for (const info of rooms) {
+          if (lastState.get(info.room) === info.state) continue;
+          lastState.set(info.room, info.state);
+          log.history.push(`${info.room}: ${info.state}`);
+        }
       },
       onHostMessages: (room, messages) => {
         for (const message of messages) log.host.push({ room, message });
@@ -498,5 +510,96 @@ describe("the phone's sessions", () => {
     await waitUntil(() => room(log, 'room-1')?.state === 'failed', 'the refusal');
     expect(room(log, 'room-1')?.problem?.code).toBe('broken');
     expect(log.kept.size).toBe(0);
+  });
+});
+
+/**
+ * A session the computer closes.
+ *
+ * The phone's connection to the relay stays, so nothing else tells it that
+ * the session is over: its next frame would reach a host that has forgotten
+ * the key and be dropped without an answer. The kit's session therefore
+ * sends a sealed `sessionClosed` when it closes a session it can still seal
+ * to — and only to a loader that reads it (version 3 and later), because an
+ * older loader hands an inner message it does not know to the app's UI.
+ */
+describe('a session the computer closes', () => {
+  it('is told to the phone, which greets the room again and is ready', async () => {
+    const machine = await startMachine();
+    const window = await openWindow(machine, 'room-1');
+    const others: Array<Record<string, unknown>> = [];
+    const { client, log } = await startPhone(machine, {
+      loaderVersion: '3',
+      roomRetryCapMs: 100,
+      events: { onOther: (_room, message) => others.push(message) },
+    });
+    await waitUntil(() => room(log, 'room-1')?.state === 'ready', 'the room');
+
+    // The computer closes this phone's session — the room, the hub and the
+    // phone's own connection to the relay all stay.
+    window.hub.disconnect(machine.deviceId, 'the phone could not keep up');
+
+    await waitUntil(
+      () =>
+        window.hub.sessionCount === 1 &&
+        room(log, 'room-1')?.state === 'ready' &&
+        log.history.filter((state) => state === 'room-1: ready').length === 2,
+      'the room to be ready again',
+    );
+    // It was told in between: the room failed, and came back.
+    expect(log.history).toContain('room-1: failed');
+    expect(log.history.indexOf('room-1: failed')).toBeGreaterThan(
+      log.history.indexOf('room-1: ready'),
+    );
+    expect(log.history.lastIndexOf('room-1: ready')).toBeGreaterThan(
+      log.history.indexOf('room-1: failed'),
+    );
+    // The notice is the loader's own business — the page's UI is not told.
+    expect(others).toEqual([]);
+
+    // And the new session carries what the phone sends.
+    expect(await client.sendClient('room-1', { type: 'sendPrompt', text: 'go on' })).toBe(true);
+    await waitUntil(() => machine.received.length > 0, 'the prompt');
+    expect(machine.received[0]).toEqual({
+      deviceId: machine.deviceId,
+      raw: { type: 'sendPrompt', text: 'go on' },
+    });
+  });
+
+  it('is not told to an older loader, which is not broken by it', async () => {
+    const machine = await startMachine();
+    const window = await openWindow(machine, 'room-1');
+    const others: Array<Record<string, unknown>> = [];
+    const { log } = await startPhone(machine, {
+      loaderVersion: '2',
+      events: { onOther: (_room, message) => others.push(message) },
+    });
+    await waitUntil(() => room(log, 'room-1')?.state === 'ready', 'the room');
+
+    window.hub.disconnect(machine.deviceId, 'the phone could not keep up');
+    // Nothing is sent: give the relay and both ends time to deliver, so that
+    // a notice that should not exist would have arrived.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(room(log, 'room-1')?.state).toBe('ready');
+    expect(others).toEqual([]);
+    // The host has forgotten the phone, as it does today.
+    expect(window.hub.sessionCount).toBe(0);
+    // And the phone's connection to the relay is still up.
+    expect(relay?.connectedDevices(MACHINE)).toContain(machine.deviceId);
+  });
+
+  it('does not keep a revoked phone from being told it is revoked', async () => {
+    const machine = await startMachine();
+    const window = await openWindow(machine, 'room-1');
+    const { log } = await startPhone(machine, { loaderVersion: '3' });
+    await waitUntil(() => room(log, 'room-1')?.state === 'ready', 'the room');
+
+    await window.hub.revoke(machine.deviceId);
+
+    // The closing notice follows the revocation's own: it must not turn a
+    // phone that is on its way out into one that greets the room again.
+    await waitUntil(() => log.states.some((state) => state.kind === 'unpaired'), 'the notice');
+    expect(log.states[log.states.length - 1]).toEqual({ kind: 'unpaired', reason: 'revoked' });
   });
 });
