@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-12
+
 ### Changed — the Sqowe remote kit, 0.1.2
 
 `@sqowe/remote-protocol` is now `^0.1.2`. Wingman's own code is unchanged, and what the user
@@ -1100,7 +1102,8 @@ diff editor.
   the `sqoweWingman.piExecutablePath` setting or automatic detection from `PATH`
   and common install locations.
 
-[Unreleased]: https://github.com/sqowe/wingman/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/sqowe/wingman/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/sqowe/wingman/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/sqowe/wingman/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/sqowe/wingman/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/sqowe/wingman/compare/v0.5.4...v0.5.5
