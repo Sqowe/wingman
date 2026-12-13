@@ -14,7 +14,7 @@ event stream natively in a webview, and wires pi's `edit` tool into VS Code's di
 > see its milestone table for per-phase as-built notes.
 >
 > Build & test: `npm run build` (esbuild host + Vite webview and the phone's UI),
-> `npm test` (host vitest + webview vitest), `npm run typecheck`. Currently 1334 host + 497
+> `npm test` (host vitest + webview vitest), `npm run typecheck`. Currently 1337 host + 438
 > webview unit tests.
 >
 > **Remote Control** — continuing the session that is open in VS Code from a phone or another
@@ -29,7 +29,7 @@ event stream natively in a webview, and wires pi's `edit` tool into VS Code's di
 > the app-neutral parts of Remote Control live in `~/src/wingman-relay` — the protocol, the
 > host's side and the mock relay as the npm package `@sqowe/remote-protocol` (`/host`,
 > `/testing`), and the phone's loader, **Sqowe Remote**, which the relay builds and serves
-> (loader 3 since 2026-12-12). The package comes from npm (`^0.1.2`, first published 2026-12-11):
+> (loader 3 since 2026-12-12). The package comes from npm (`^0.1.3`, first published 2026-12-11):
 > a kit change reaches Wingman as a new published version, never as a module copied back here
 > ([AI_EXTENSION_HOST.md](AI_EXTENSION_HOST.md), Remote Control).
 

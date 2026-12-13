@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — the Sqowe remote kit, 0.1.3
+
+`@sqowe/remote-protocol` is now `^0.1.3`. The phone's notifications client — turning
+notifications on and off, renewing the subscription, one service worker registration per
+computer — moved from Wingman's phone page into the kit, so that every Sqowe app's phone page
+shares it. It behaves as before, and the phone shows the same sentences: the kit now says what
+went wrong as a code, and Wingman's phone page words it.
+
 ## [0.6.2] - 2026-12-12
 
 ### Changed — the Sqowe remote kit, 0.1.2

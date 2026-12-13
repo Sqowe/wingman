@@ -13,9 +13,11 @@
  * `@sqowe/remote-protocol`): the page is then that window's from the start,
  * its UI included.
  *
- * The list of windows also holds the phone's notifications (`push.ts`,
- * §9): one switch for the computer, not one per window — the computer's
- * windows share the phone's subscription.
+ * The list of windows also holds the phone's notifications (§9): one switch
+ * for the computer, not one per window — the computer's windows share the
+ * phone's subscription. The push client is the kit's (`remote-push-client`
+ * of `@sqowe/remote-protocol`); it says what went wrong as a code, and the
+ * words are Wingman's, here.
  *
  * A loader of version 2 keeps the phone paired with several computers, and
  * runs one computer's UI at a time. While this one's runs, the list offers
@@ -31,14 +33,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   loaderApi,
+  PushController,
   type DeviceClientState,
   type LoaderMachine,
+  type PushMessage,
+  type PushPlatform,
+  type PushUnavailableReason,
+  type PushView,
   type RoomInfo,
   type WingmanLoaderApi,
 } from '@sqowe/remote-protocol';
 import App from '../App';
 import { onQuestionsChanged, openQuestions } from './remoteApi';
-import { PushController, type PushPlatform, type PushView } from './push';
 import './remote.css';
 
 export function RemoteApp({ pushPlatform }: { pushPlatform?: PushPlatform } = {}) {
@@ -354,6 +360,25 @@ function OtherComputers({
   );
 }
 
+/** What the push client's codes say beside on or off — one sentence for each code. */
+export const PUSH_MESSAGE_TEXT: Readonly<Record<PushMessage, string>> = {
+  'not-ready': 'Not ready yet — try again in a moment.',
+  'on-not-sent': 'Not sent — the phone is not connected to the computer.',
+  'not-allowed': 'Notifications were not allowed.',
+  'on-failed': 'Notifications could not be turned on.',
+  'off-not-sent': 'Not sent — the phone is not connected to the computer. Try again.',
+  'off-no-answer': 'The computer did not answer. Try again.',
+  'off-failed': 'The computer could not turn notifications off. Try again.',
+  refused: 'The computer did not take this phone\u2019s subscription.',
+};
+
+/** Why notifications are unavailable, worded — one sentence for each reason. */
+export const PUSH_UNAVAILABLE_TEXT: Readonly<Record<PushUnavailableReason, string>> = {
+  browser: 'This browser did not offer notifications to the page. Reload it to try again.',
+  computer: 'The computer cannot send notifications right now.',
+  'unsupported-service': "This browser's push service is not one Wingman sends to.",
+};
+
 /**
  * Notifications, for this phone and this computer.
  *
@@ -385,7 +410,7 @@ export function PushSection({ view, controller }: { view: PushView; controller: 
       );
       break;
     case 'unavailable':
-      body = <p className="phone-push__text">{view.message}</p>;
+      body = <p className="phone-push__text">{PUSH_UNAVAILABLE_TEXT[view.reason]}</p>;
       break;
     case 'busy':
       body = (
@@ -401,7 +426,11 @@ export function PushSection({ view, controller }: { view: PushView; controller: 
             On. While you are away from VS Code, this phone is told when the agent needs an
             answer, and when it finishes unless VS Code is set not to.
           </p>
-          {view.message && <p className="phone-push__text" role="alert">{view.message}</p>}
+          {view.message && (
+            <p className="phone-push__text" role="alert">
+              {PUSH_MESSAGE_TEXT[view.message]}
+            </p>
+          )}
           <button
             type="button"
             className="phone-push__button phone-push__button--secondary"
@@ -419,7 +448,11 @@ export function PushSection({ view, controller }: { view: PushView; controller: 
             Be told when the agent needs an answer. A notification names the window, never what
             the agent asks.
           </p>
-          {view.message && <p className="phone-push__text" role="alert">{view.message}</p>}
+          {view.message && (
+            <p className="phone-push__text" role="alert">
+              {PUSH_MESSAGE_TEXT[view.message]}
+            </p>
+          )}
           <button
             type="button"
             className="phone-push__button"

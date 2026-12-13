@@ -115,7 +115,8 @@ and gives the phones' loader the number of questions waiting. The host also owns
 and encrypted UI delivery.
 
 The phone page has two parts. The UI, in `dist/remote/`, is shipped in the VSIX and delivered by the
-extension through the encrypted channel; it reuses the React chat through its remote channel. The
+extension through the encrypted channel; it reuses the React chat through its remote channel, and
+takes the phone's push client from the kit's main entry, giving its codes Wingman's words. The
 loader — **Sqowe Remote** — is built and served by the relay. It owns pairing (one per computer, so a
 phone can be paired with several computers and Sqowe apps on one relay), browser storage, a
 connection to every paired computer, a service worker registration per computer for push, and the

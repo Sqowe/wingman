@@ -15,10 +15,13 @@ import {
   base64UrlEncode,
   type DeviceClientState,
   type LoaderMachine,
+  type PushController,
+  type PushMessage,
+  type PushPlatform,
+  type PushUnavailableReason,
   type RoomInfo,
   type WingmanLoaderApi,
 } from '@sqowe/remote-protocol';
-import type { PushPlatform } from './push';
 
 vi.mock('../App', () => ({ default: () => <div data-testid="chat">the chat</div> }));
 
@@ -416,6 +419,100 @@ describe("the phone's notifications", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(screen.getByText('The computer cannot send notifications right now.')).toBeTruthy();
+  });
+
+  it("say that the computer did not take the phone's subscription", async () => {
+    const loader = await renderPhone({ rooms: [ready('r1', 'one')] }, browser());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      loader.other('r1', { t: 'pushStatus', publicKey: KEY, subscribed: false, problem: 'refused' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByRole('alert').textContent).toBe(
+      'The computer did not take this phone\u2019s subscription.',
+    );
+    expect(screen.getByRole('button', { name: 'Turn on notifications' })).toBeTruthy();
+  });
+
+  it("say that the browser's push service is not one Wingman sends to", async () => {
+    const loader = await renderPhone({ rooms: [ready('r1', 'one')] }, browser());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      loader.other('r1', {
+        t: 'pushStatus',
+        publicKey: KEY,
+        subscribed: false,
+        problem: 'unsupported-service',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByText("This browser's push service is not one Wingman sends to.")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /notifications/ })).toBeNull();
+  });
+});
+
+/**
+ * The push client says what went wrong as a code, and why push is
+ * unavailable as a reason; the words are Wingman's. Every code the kit can
+ * give is listed here with the sentence the phone shows for it.
+ */
+describe("the words of the phone's notifications", () => {
+  const MESSAGES: ReadonlyArray<[PushMessage, string]> = [
+    ['not-ready', 'Not ready yet — try again in a moment.'],
+    ['on-not-sent', 'Not sent — the phone is not connected to the computer.'],
+    ['not-allowed', 'Notifications were not allowed.'],
+    ['on-failed', 'Notifications could not be turned on.'],
+    ['off-not-sent', 'Not sent — the phone is not connected to the computer. Try again.'],
+    ['off-no-answer', 'The computer did not answer. Try again.'],
+    ['off-failed', 'The computer could not turn notifications off. Try again.'],
+    ['refused', 'The computer did not take this phone\u2019s subscription.'],
+  ];
+  const REASONS: ReadonlyArray<[PushUnavailableReason, string]> = [
+    ['browser', 'This browser did not offer notifications to the page. Reload it to try again.'],
+    ['computer', 'The computer cannot send notifications right now.'],
+    ['unsupported-service', "This browser's push service is not one Wingman sends to."],
+  ];
+  /** The section only calls turnOn and turnOff, and only on a tap. */
+  const controller = { turnOn: vi.fn(), turnOff: vi.fn() } as unknown as PushController;
+
+  async function section() {
+    vi.resetModules();
+    return import('./RemoteApp');
+  }
+
+  it('word every code and every reason', async () => {
+    const { PUSH_MESSAGE_TEXT, PUSH_UNAVAILABLE_TEXT } = await section();
+    expect(Object.keys(PUSH_MESSAGE_TEXT).sort()).toEqual(MESSAGES.map(([code]) => code).sort());
+    expect(Object.keys(PUSH_UNAVAILABLE_TEXT).sort()).toEqual(
+      REASONS.map(([reason]) => reason).sort(),
+    );
+  });
+
+  it.each(MESSAGES)('show %s beside off and beside on', async (code, text) => {
+    const { PushSection } = await section();
+    const { unmount } = render(
+      <PushSection view={{ kind: 'off', message: code }} controller={controller} />,
+    );
+    expect(screen.getByRole('alert').textContent).toBe(text);
+    expect(screen.getByRole('button', { name: 'Turn on notifications' })).toBeTruthy();
+    unmount();
+
+    render(<PushSection view={{ kind: 'on', message: code }} controller={controller} />);
+    expect(screen.getByRole('alert').textContent).toBe(text);
+    expect(screen.getByRole('button', { name: 'Turn off notifications' })).toBeTruthy();
+  });
+
+  it('show no alert when there is no message', async () => {
+    const { PushSection } = await section();
+    render(<PushSection view={{ kind: 'off' }} controller={controller} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each(REASONS)('say why notifications are unavailable: %s', async (reason, text) => {
+    const { PushSection } = await section();
+    render(<PushSection view={{ kind: 'unavailable', reason }} controller={controller} />);
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });
 

@@ -62,12 +62,18 @@ what moved into the Sqowe remote kit, [docs/design/remote-kit-adoption.md](docs/
   before it uses what a later version added — an old loader must keep running a new UI. Unknown
   inner messages pass through to the delivered UI so a new extension feature does not require a
   loader update. The host and `remoteApi.ts` both apply the shared allow-list.
-- **Push goes through this computer's own registration.** With loader API 2 or later, `push.ts`
-  subscribes only through `pushRegistration()`, and waits — at start, never inside the tap — for
-  its worker to be active: `subscribe()` refuses a registration without one. Never fall back to the
-  page's shared registration or `window.pushManager`: a registration holds one subscription, and
+- **Push goes through this computer's own registration.** With loader API 2 or later, the kit's
+  `PushController` (`remote-push-client` of `@sqowe/remote-protocol`) subscribes only through
+  `pushRegistration()`, and waits — at start, never inside the tap — for its worker to be active:
+  `subscribe()` refuses a registration without one. Never fall back to the page's shared
+  registration or `window.pushManager`: a registration holds one subscription, and
   every paired computer has its own key, so a shared one lets one computer's subscription replace
   another's. Loader 1 has one computer and keeps the page's registration.
+- **The push client's words are Wingman's.** The kit's `PushView` says what went wrong as a code
+  (`PushMessage`) and why push is unavailable as a reason (`PushUnavailableReason`);
+  `RemoteApp.tsx` words each one in `PUSH_MESSAGE_TEXT` and `PUSH_UNAVAILABLE_TEXT`, typed as a
+  `Record` over the code, so a code a new kit version adds fails the typecheck until it is worded.
+  Never show a code itself.
 - **Several computers, one UI at a time.** The loader shows no controls of its own over an app's
   UI, and opens a single pairing straight into it. With loader 2, the windows list always reaches
   the loader's list of computers through `openMachine(undefined)`: as "Other computers" when there
